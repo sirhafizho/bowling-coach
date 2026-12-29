@@ -1,0 +1,40 @@
+"""Download MediaPipe Pose Landmarker models on demand (keeps git repo lightweight)."""
+
+from __future__ import annotations
+
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+MODELS_DIR = ROOT / "models"
+
+MODEL_URLS = {
+    "pose_landmarker_lite.task": (
+        "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+        "pose_landmarker_lite/float16/latest/pose_landmarker_lite.task"
+    ),
+    "pose_landmarker_heavy.task": (
+        "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+        "pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task"
+    ),
+}
+
+
+def ensure_model(filename: str = "pose_landmarker_lite.task") -> Path:
+    """Return path to requested MediaPipe .task file, downloading automatically if missing."""
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    dest = MODELS_DIR / filename
+    if dest.exists() and dest.stat().st_size > 100_000:
+        return dest
+    url = MODEL_URLS.get(filename)
+    if not url:
+        raise ValueError(f"Unknown model: {filename}")
+    print(f"[setup_models] Downloading {filename} from Google MediaPipe...")
+    urllib.request.urlretrieve(url, dest)
+    print(f"[setup_models] Saved {dest} ({dest.stat().st_size / 1e6:.1f} MB)")
+    return dest
+
+
+if __name__ == "__main__":
+    ensure_model("pose_landmarker_lite.task")
+    print("Ready! (Optional deep mode model: pose_landmarker_heavy.task downloads automatically when needed.)")

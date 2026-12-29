@@ -1,0 +1,1162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Bowling Form Simulator — Real Throw vs. Ideal Ghost</title>
+  <style>
+    :root {
+      --bg: #080B10;
+      --panel: rgba(15, 20, 30, 0.90);
+      --border: rgba(56, 70, 96, 0.72);
+      --text: #F1F5F9;
+      --muted: #94A3B8;
+      --green: #22C55E;
+      --cyan: #22D3EE;
+      --orange: #F97316;
+      --red: #EF4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif;
+      background: var(--bg); color: var(--text);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+    #canvasWrap { position: fixed; inset: 0; }
+
+    .hud {
+      position: fixed; pointer-events: none; z-index: 10;
+      inset: 14px; display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .row-top {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;
+    }
+    .card {
+      pointer-events: auto;
+      background: var(--panel);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 15px;
+    }
+    .title { font-size: 16px; font-weight: 800; letter-spacing: -0.015em; margin-bottom: 8px; }
+    .title span { color: var(--green); }
+
+    .mode-row { display: flex; gap: 7px; margin-bottom: 9px; flex-wrap: wrap; }
+    .btn {
+      pointer-events: auto;
+      border: 1px solid #334155;
+      background: rgba(26, 34, 49, 0.92);
+      color: #CBD5E1;
+      font-size: 12.5px; font-weight: 700;
+      padding: 7px 11px; border-radius: 9px;
+      cursor: pointer; transition: all 0.14s ease;
+    }
+    .btn:hover { background: #263248; color: #FFF; }
+    .btn.ok-active { background: rgba(34, 197, 94, 0.22); border-color: var(--green); color: #86EFAC; }
+    .btn.bad-active { background: rgba(239, 68, 68, 0.22); border-color: var(--red); color: #FCA5A5; }
+    .btn.real-active { background: rgba(249, 115, 22, 0.22); border-color: var(--orange); color: #FDBA74; }
+    .btn.cam-active { background: rgba(34, 211, 238, 0.18); border-color: var(--cyan); color: var(--cyan); }
+    .btn.sm { padding: 5px 9px; font-size: 12px; }
+
+    select.throw-picker {
+      width: 100%;
+      margin-bottom: 9px;
+      background: #0D1320;
+      color: #FDBA74;
+      border: 1.5px solid #F97316;
+      border-radius: 9px;
+      padding: 7px 10px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    select.throw-picker.hidden { display: none; }
+
+    .metrics {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; min-width: 345px;
+    }
+    .m {
+      background: rgba(9, 13, 20, 0.75); border: 1px solid #232E42;
+      border-radius: 9px; padding: 7px 9px;
+    }
+    .mk { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; }
+    .mv { font-size: 14.5px; font-weight: 800; font-family: ui-monospace, Menlo, monospace; margin-top: 2px; }
+    .c-ok { color: var(--green); }
+    .c-bad { color: var(--red); }
+    .c-cyan { color: var(--cyan); }
+    .c-org { color: var(--orange); }
+
+    .cam-card { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+    .btn-group { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+    .hint { font-size: 11.5px; color: var(--muted); }
+
+    .bottom-card {
+      pointer-events: auto;
+      background: var(--panel);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 13px 16px;
+      display: flex; flex-direction: column; gap: 10px;
+      max-width: 1000px; width: 100%; margin: 0 auto;
+    }
+    .coach-line {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    }
+    .phase-badge {
+      font-size: 12px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase;
+      padding: 4px 10px; border-radius: 999px;
+      background: rgba(34, 211, 238, 0.16); color: var(--cyan); border: 1px solid rgba(34, 211, 238, 0.45);
+    }
+    .phase-badge.bad { background: rgba(239, 68, 68, 0.16); color: #FCA5A5; border-color: rgba(239, 68, 68, 0.5); }
+    .phase-badge.real { background: rgba(249, 115, 22, 0.18); color: #FDBA74; border-color: rgba(249, 115, 22, 0.55); }
+    .coach-text { font-size: 14px; font-weight: 600; color: #E2E8F0; flex: 1; }
+
+    .scrub-row { display: flex; align-items: center; gap: 10px; }
+    input[type="range"] { flex: 1; accent-color: #22C55E; height: 6px; cursor: pointer; }
+    .phases-row { display: flex; gap: 6px; flex-wrap: wrap; }
+
+    /* Slide-out AI Coach Chat Drawer */
+    .chat-fab {
+      position: fixed; right: 16px; bottom: 16px; z-index: 30;
+      pointer-events: auto;
+      background: linear-gradient(135deg, #22C55E, #06B6D4);
+      color: #04130B; font-weight: 800; font-size: 13.5px;
+      border: none; border-radius: 999px; padding: 11px 18px;
+      cursor: pointer; box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+    }
+    .chat-drawer {
+      position: fixed; right: 16px; bottom: 68px; width: 375px; max-width: calc(100vw - 32px);
+      height: 490px; max-height: calc(100vh - 110px); z-index: 30;
+      pointer-events: auto;
+      background: rgba(13, 18, 28, 0.96); backdrop-filter: blur(16px);
+      border: 1px solid #334155; border-radius: 16px;
+      display: none; flex-direction: column; overflow: hidden;
+      box-shadow: 0 18px 48px rgba(0,0,0,0.6);
+    }
+    .chat-drawer.open { display: flex; }
+    .chat-head {
+      padding: 11px 14px; border-bottom: 1px solid #243045;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    }
+    .chat-head strong { font-size: 14px; color: #F1F5F9; }
+    .chat-head select {
+      background: #0B101A; color: #86EFAC; border: 1px solid #334155;
+      border-radius: 7px; padding: 4px 7px; font-size: 11.5px; font-weight: 700;
+    }
+    .chat-msgs {
+      flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 9px;
+      user-select: text;
+    }
+    .cmsg {
+      padding: 9px 12px; border-radius: 11px; font-size: 13px; line-height: 1.45; white-space: pre-wrap; max-width: 92%;
+    }
+    .cmsg.user { align-self: flex-end; background: #1E3A5F; color: #F8FAFC; }
+    .cmsg.ai { align-self: flex-start; background: #161F30; border: 1px solid #27344A; color: #E2E8F0; }
+    .chat-quick { padding: 0 12px 8px; display: flex; gap: 5px; flex-wrap: wrap; }
+    .chat-in {
+      display: flex; gap: 7px; padding: 10px 12px; border-top: 1px solid #243045; background: #0B101A;
+    }
+    .chat-in input {
+      flex: 1; background: #151E2E; border: 1px solid #334155; color: #FFF;
+      border-radius: 9px; padding: 8px 11px; font-size: 13px; outline: none;
+    }
+    .chat-in input:focus { border-color: #22C55E; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.min.js" } }
+  </script>
+</head>
+<body>
+  <div id="canvasWrap"></div>
+
+  <div class="hud">
+    <div class="row-top">
+      <div class="card">
+        <div class="title">3D Bowling Form Simulator <span>• Real Throw vs. Ideal Ghost</span></div>
+        <div class="mode-row">
+          <button class="btn real-active" id="btnReal" onclick="setMode('real')">🟠 Real vs. Ghost</button>
+          <button class="btn" id="btnGood" onclick="setMode('good')">✅ Ideal Ghost</button>
+          <button class="btn" id="btnBad" onclick="setMode('bad')">❌ Mistake Demo</button>
+        </div>
+        <div class="mode-row" style="margin-top:6px;">
+          <button class="btn sm ok-active" id="st-1h_straight" onclick="setStyle('1h_straight')">1H Straight</button>
+          <button class="btn sm" id="st-1h_hook" onclick="setStyle('1h_hook')">1H Hook (Spin)</button>
+          <button class="btn sm" id="st-2h" onclick="setStyle('2h')">2-Handed</button>
+          <button class="btn sm cam-active" id="hd-toggle" onclick="toggleHand()">RH</button>
+        </div>
+
+        <select id="realSelect" class="throw-picker" onchange="loadRealThrowByUrl(this.value)">
+          <option value="">Loading your real 3D throws...</option>
+        </select>
+
+        <div class="metrics">
+          <div class="m"><div class="mk" id="mk1">Your Shoulder Dip</div><div class="mv c-ok" id="mDip">3.0°</div></div>
+          <div class="m"><div class="mk" id="mk2">Wrist Drift vs Ghost</div><div class="mv c-org" id="mPath">0 cm</div></div>
+          <div class="m"><div class="mk" id="mk3">Arm / Foot</div><div class="mv c-cyan" id="mFoot">172°</div></div>
+        </div>
+      </div>
+
+      <div class="card cam-card">
+        <div class="btn-group">
+          <button class="btn sm cam-active" id="cam-behind" onclick="setCam('behind')">Behind (Alley)</button>
+          <button class="btn sm" id="cam-side" onclick="setCam('side')">Right Side (90°)</button>
+          <button class="btn sm" id="cam-front" onclick="setCam('front')">Front View</button>
+          <button class="btn sm" id="cam-hand" onclick="setCam('hand')">Release Close-Up</button>
+          <button class="btn sm" id="cam-top" onclick="setCam('top')">Overhead</button>
+        </div>
+        <div class="btn-group">
+          <button class="btn sm ok-active" id="togGhost" onclick="toggleGuide('ghost')">Green Ghost: ON</button>
+          <button class="btn sm" id="togSplit" onclick="toggleGuide('split')">Layout: Overlaid</button>
+          <button class="btn sm ok-active" id="togPlane" onclick="toggleGuide('plane')">Green Plane: ON</button>
+          <button class="btn sm ok-active" id="togArc" onclick="toggleGuide('arc')">Arcs: ON</button>
+        </div>
+        <div class="hint">🟠 Orange = YOUR real MediaPipe 3D pose • 🟢 Green = Ideal Ghost • Drag to orbit 360°</div>
+      </div>
+    </div>
+
+    <div class="bottom-card">
+      <div class="coach-line">
+        <span class="phase-badge real" id="phaseBadge">REAL vs GHOST</span>
+        <div class="coach-text" id="coachText">Loading your real 3D throw overlaid on the green Ideal Ghost...</div>
+      </div>
+      <div class="scrub-row">
+        <button class="btn sm" id="btnPlay" onclick="togglePlay()">⏸ Pause</button>
+        <div class="btn-group">
+          <button class="btn sm" id="sp-015" onclick="setSpeed(0.15)">0.15x</button>
+          <button class="btn sm cam-active" id="sp-04" onclick="setSpeed(0.4)">0.4x</button>
+          <button class="btn sm" id="sp-07" onclick="setSpeed(0.7)">0.7x</button>
+          <button class="btn sm" id="sp-10" onclick="setSpeed(1.0)">1.0x</button>
+        </div>
+        <input type="range" id="scrubber" min="0" max="1000" value="0" oninput="onScrub(this.value)" />
+      </div>
+      <div class="phases-row">
+        <button class="btn sm" onclick="jumpTo(0.06)">01 Setup</button>
+        <button class="btn sm" onclick="jumpTo(0.22)">02 Step 1: Pushaway</button>
+        <button class="btn sm" onclick="jumpTo(0.36)">03 Step 2: Drop</button>
+        <button class="btn sm" onclick="jumpTo(0.50)">04 Step 3: Backswing</button>
+        <button class="btn sm" onclick="jumpTo(0.645)">05 Release (Compare!)</button>
+        <button class="btn sm" onclick="jumpTo(0.76)">06 Follow-Through</button>
+        <button class="btn sm" onclick="jumpTo(0.90)">07 Pin Impact</button>
+      </div>
+    </div>
+  </div>
+
+  <button class="chat-fab" onclick="toggleChat()">💬 Ask AI Coach</button>
+  <div class="chat-drawer" id="chatDrawer">
+    <div class="chat-head">
+      <strong>🤖 AI Bowling Coach</strong>
+      <div style="display:flex; gap:6px; align-items:center;">
+        <select id="chatModel">
+          <option value="ollama:qwen3:1.7b">Ollama Local</option>
+        </select>
+        <button class="btn sm" onclick="toggleChat()">✕</button>
+      </div>
+    </div>
+    <div class="chat-msgs" id="chatMsgs">
+      <div class="cmsg ai">Ask me anything about the current 3D pose! Try "show my release from the side" or "why is my wrist drifting from the ghost?"</div>
+    </div>
+    <div class="chat-quick">
+      <button class="btn sm" onclick="quickAsk('What is wrong with my pose right at this exact frame?')">Analyze this frame</button>
+      <button class="btn sm" onclick="quickAsk('Show me the release from the right side and explain my right foot.')">Side release view</button>
+      <button class="btn sm" onclick="quickAsk('Compare my throw side-by-side with the ghost.')">Side-by-side</button>
+    </div>
+    <form class="chat-in" onsubmit="sendChat(event)">
+      <input id="chatInput" placeholder="Ask your bowling coach..." autocomplete="off" />
+      <button class="btn sm ok-active" type="submit" id="chatSend">Send</button>
+    </form>
+  </div>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "./vendor/OrbitControls.js";
+
+    // =========================================================================
+    // 1. SCENE, CAMERA, LIGHTING
+    // =========================================================================
+    const wrap = document.getElementById("canvasWrap");
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b1018);
+    scene.fog = new THREE.Fog(0x0b1018, 16, 36);
+
+    const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.05, 80);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    wrap.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+
+    scene.add(new THREE.AmbientLight(0xdbeafe, 0.68));
+    scene.add(new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.55));
+    const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
+    dirLight.position.set(3.5, 8.5, 5.5);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.set(2048, 2048);
+    scene.add(dirLight);
+
+    const pinSpot = new THREE.PointLight(0xffffff, 2.3, 10);
+    pinSpot.position.set(0, 2.4, -17.5);
+    scene.add(pinSpot);
+
+    // =========================================================================
+    // 2. BOWLING LANE + PINS + GREEN PLANE
+    // =========================================================================
+    function makeWoodTexture() {
+      const c = document.createElement("canvas");
+      c.width = 512; c.height = 512;
+      const ctx = c.getContext("2d");
+      const bw = c.width / 39;
+      for (let i = 0; i < 39; i++) {
+        const s = 212 + ((i * 19) % 24) - 12;
+        ctx.fillStyle = `rgb(${s}, ${Math.round(s * 0.84)}, ${Math.round(s * 0.58)})`;
+        ctx.fillRect(i * bw, 0, bw, c.height);
+        ctx.fillStyle = "rgba(95, 65, 30, 0.16)";
+        ctx.fillRect(i * bw, 0, 1, c.height);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(1, 14);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    const woodMat = new THREE.MeshStandardMaterial({ map: makeWoodTexture(), roughness: 0.28, metalness: 0.05 });
+    const laneMesh = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.1, 24.7), woodMat);
+    laneMesh.position.set(0, -0.05, -7.15); laneMesh.receiveShadow = true; scene.add(laneMesh);
+
+    const approachMesh = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.1, 5.2), woodMat);
+    approachMesh.position.set(0, -0.051, 2.6); approachMesh.receiveShadow = true; scene.add(approachMesh);
+
+    const outerFloor = new THREE.Mesh(new THREE.PlaneGeometry(40, 45), new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 }));
+    outerFloor.rotation.x = -Math.PI / 2; outerFloor.position.set(0, -0.105, -6); scene.add(outerFloor);
+
+    const gutterMat = new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.45 });
+    for (const side of [-1, 1]) {
+      const g = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.08, 19.5), gutterMat);
+      g.position.set(side * 0.64, -0.075, -9.75); scene.add(g);
+      const r = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 19.5), new THREE.MeshStandardMaterial({ color: 0x334155 }));
+      r.position.set(side * 0.78, -0.02, -9.75); scene.add(r);
+    }
+
+    const foulLine = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.004, 0.05), new THREE.MeshBasicMaterial({ color: 0x111827 }));
+    foulLine.position.set(0, 0.002, 0); scene.add(foulLine);
+
+    const dotGeo = new THREE.CylinderGeometry(0.016, 0.016, 0.004, 16);
+    for (const zDot of [0.22, 3.15]) {
+      for (let i = -3; i <= 3; i++) {
+        const d = new THREE.Mesh(dotGeo, new THREE.MeshBasicMaterial({ color: i === 0 ? 0x22c55e : 0x1f2937 }));
+        d.position.set(i * 0.135, 0.002, zDot);
+        if (i === 0) d.scale.set(1.4, 1, 1.4);
+        scene.add(d);
+      }
+    }
+
+    const arrowShape = new THREE.Shape();
+    arrowShape.moveTo(0, 0.12); arrowShape.lineTo(-0.028, -0.05); arrowShape.lineTo(0.028, -0.05); arrowShape.closePath();
+    const arrowGeo = new THREE.ShapeGeometry(arrowShape);
+    for (let i = -3; i <= 3; i++) {
+      const arr = new THREE.Mesh(arrowGeo, new THREE.MeshBasicMaterial({ color: i === 1 ? 0x22c55e : 0x1e293b, side: THREE.DoubleSide }));
+      arr.rotation.x = -Math.PI / 2;
+      arr.position.set(i * 0.135, 0.003, -4.57 + Math.abs(i) * 0.12);
+      if (i === 1) arr.scale.set(1.35, 1.35, 1);
+      scene.add(arr);
+    }
+
+    const maskWall = new THREE.Mesh(new THREE.BoxGeometry(1.72, 1.15, 0.25), new THREE.MeshStandardMaterial({ color: 0x1e293b }));
+    maskWall.position.set(0, 1.05, -19.2); scene.add(maskWall);
+
+    // 10 Pins
+    const pinPts = [
+      new THREE.Vector2(0, 0), new THREE.Vector2(0.029, 0), new THREE.Vector2(0.058, 0.115),
+      new THREE.Vector2(0.045, 0.21), new THREE.Vector2(0.023, 0.275), new THREE.Vector2(0.032, 0.34),
+      new THREE.Vector2(0.020, 0.375), new THREE.Vector2(0, 0.381),
+    ];
+    const pinGeo = new THREE.LatheGeometry(pinPts, 16);
+    const pinMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.22 });
+    const neckMat = new THREE.MeshStandardMaterial({ color: 0xdc2626 });
+    const pins = [];
+    [[0,0],[-0.152,-0.264],[0.152,-0.264],[-0.305,-0.528],[0,-0.528],[0.305,-0.528],[-0.457,-0.792],[-0.152,-0.792],[0.152,-0.792],[0.457,-0.792]].forEach(([px, pz], idx) => {
+      const g = new THREE.Group();
+      const b = new THREE.Mesh(pinGeo, pinMat); b.castShadow = true; g.add(b);
+      const st = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.029, 0.022, 14), neckMat); st.position.y = 0.275; g.add(st);
+      const base = new THREE.Vector3(px, 0, -18.29 + pz); g.position.copy(base); scene.add(g);
+      const ang = (idx - 4.5) * 0.48 + (idx % 2 ? 0.3 : -0.25);
+      pins.push({ group: g, base, vx: Math.sin(ang) * (1.2 + (idx % 3) * 0.55), vz: -1.6 - (idx % 4) * 0.55, rx: (idx % 2 ? 1 : -1) * 6.5, rz: (idx % 3 - 1) * 5.5, hitInBad: idx === 2 || idx === 5 || idx === 9 });
+    });
+
+    const PLANE_X = 0.165;
+    const guidePlaneGroup = new THREE.Group();
+    const planeWall = new THREE.Mesh(
+      new THREE.PlaneGeometry(22.5, 1.85),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.09, side: THREE.DoubleSide, depthWrite: false })
+    );
+    planeWall.rotation.y = Math.PI / 2; planeWall.position.set(PLANE_X, 0.925, -7.2); guidePlaneGroup.add(planeWall);
+    const floorLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(PLANE_X, 0.006, 3.6), new THREE.Vector3(PLANE_X, 0.006, -18.3)]),
+      new THREE.LineDashedMaterial({ color: 0x22c55e, dashSize: 0.25, gapSize: 0.12 })
+    );
+    floorLine.computeLineDistances(); guidePlaneGroup.add(floorLine);
+    scene.add(guidePlaneGroup);
+
+    const kickRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.06, 0.11, 28),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+    );
+    kickRing.rotation.x = -Math.PI / 2; scene.add(kickRing);
+
+    const ghostArcLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x22c55e }));
+    scene.add(ghostArcLine);
+    const realArcLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xf97316 }));
+    scene.add(realArcLine);
+
+    // 3D Drift Laser connecting Real Right Wrist <-> Ideal Ghost Right Wrist!
+    const driftLineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+    const driftLineMat = new THREE.LineBasicMaterial({ color: 0xef4444 });
+    const driftLine = new THREE.Line(driftLineGeo, driftLineMat);
+    scene.add(driftLine);
+
+    // =========================================================================
+    // 3. IDEAL / GHOST BOWLER RIG (switches between Solid & Translucent Green Ghost!)
+    // =========================================================================
+    const solidMats = {
+      skin: new THREE.MeshStandardMaterial({ color: 0xd8a47f, roughness: 0.55 }),
+      shirt: new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 }),
+      arm: new THREE.MeshStandardMaterial({ color: 0x06b6d4, roughness: 0.35, emissive: 0x083344, emissiveIntensity: 0.35 }),
+      pants: new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.78 }),
+      shoeL: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5 }),
+      shoeR: new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.5 }),
+      joint: new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.3 }),
+    };
+    const ghostMatBody = new THREE.MeshStandardMaterial({
+      color: 0x22c55e, emissive: 0x15803d, emissiveIntensity: 0.45,
+      transparent: true, opacity: 0.30, depthWrite: false, roughness: 0.35,
+    });
+    const ghostMatArm = new THREE.MeshStandardMaterial({
+      color: 0x4ade80, emissive: 0x22c55e, emissiveIntensity: 0.65,
+      transparent: true, opacity: 0.52, depthWrite: false, roughness: 0.25,
+    });
+
+    const ghostBodyMeshes = [];
+    const ghostArmMeshes = [];
+    function regMesh(mesh, isArm = false) {
+      mesh.userData.solidMat = mesh.material;
+      (isArm ? ghostArmMeshes : ghostBodyMeshes).push(mesh);
+      return mesh;
+    }
+    function makeLimb(len, rT, rB, mat, isArm = false) {
+      const g = new THREE.Group();
+      const m = regMesh(new THREE.Mesh(new THREE.CylinderGeometry(rT, rB, len, 14), mat), isArm);
+      m.position.y = -len / 2; m.castShadow = true; g.add(m);
+      return g;
+    }
+
+    const bowler = new THREE.Group(); scene.add(bowler);
+    const pelvis = new THREE.Group(); bowler.add(pelvis);
+    pelvis.add(regMesh(new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.14, 0.19), solidMats.pants)));
+
+    const spine = new THREE.Group(); spine.position.set(0, 0.06, 0); pelvis.add(spine);
+    const torsoMesh = regMesh(new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.44, 0.21), solidMats.shirt));
+    torsoMesh.position.y = 0.23; spine.add(torsoMesh);
+
+    const shBarMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+    const shBar = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.016, 0.016), shBarMat);
+    shBar.position.set(0, 0.43, 0.12); spine.add(shBar);
+
+    const headGroup = new THREE.Group(); headGroup.position.set(0, 0.56, 0); spine.add(headGroup);
+    headGroup.add(regMesh(new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 16), solidMats.skin)));
+
+    const rShoulder = new THREE.Group(); rShoulder.position.set(0.21, 0.42, 0); spine.add(rShoulder);
+    rShoulder.add(regMesh(new THREE.Mesh(new THREE.SphereGeometry(0.048, 12, 12), solidMats.joint), true));
+    rShoulder.add(makeLimb(0.29, 0.044, 0.038, solidMats.arm, true));
+    const rElbow = new THREE.Group(); rElbow.position.set(0, -0.29, 0); rShoulder.add(rElbow);
+    rElbow.add(regMesh(new THREE.Mesh(new THREE.SphereGeometry(0.040, 12, 12), solidMats.joint), true));
+    rElbow.add(makeLimb(0.27, 0.036, 0.028, solidMats.arm, true));
+    const rHand = new THREE.Group(); rHand.position.set(0, -0.27, 0); rElbow.add(rHand);
+    const palmMesh = regMesh(new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.095, 0.024), solidMats.skin), true);
+    palmMesh.position.y = -0.045; rHand.add(palmMesh);
+
+    const lShoulder = new THREE.Group(); lShoulder.position.set(-0.21, 0.42, 0); spine.add(lShoulder);
+    lShoulder.add(makeLimb(0.29, 0.042, 0.036, solidMats.shirt));
+    const lElbow = new THREE.Group(); lElbow.position.set(0, -0.29, 0); lShoulder.add(lElbow);
+    lElbow.add(makeLimb(0.27, 0.034, 0.026, solidMats.skin));
+
+    const lHip = new THREE.Group(); lHip.position.set(-0.10, -0.04, 0); pelvis.add(lHip);
+    lHip.add(makeLimb(0.43, 0.068, 0.054, solidMats.pants));
+    const lKnee = new THREE.Group(); lKnee.position.set(0, -0.43, 0); lHip.add(lKnee);
+    lKnee.add(makeLimb(0.42, 0.050, 0.038, solidMats.pants));
+    const lShoe = regMesh(new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.065, 0.23), solidMats.shoeL));
+    lShoe.position.set(0, -0.44, -0.05); lKnee.add(lShoe);
+
+    const rHip = new THREE.Group(); rHip.position.set(0.10, -0.04, 0); pelvis.add(rHip);
+    rHip.add(makeLimb(0.43, 0.068, 0.054, solidMats.pants));
+    const rKnee = new THREE.Group(); rKnee.position.set(0, -0.43, 0); rHip.add(rKnee);
+    rKnee.add(makeLimb(0.42, 0.050, 0.038, solidMats.pants));
+    const rShoe = regMesh(new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.065, 0.23), solidMats.shoeR));
+    rShoe.position.set(0, -0.44, -0.05); rKnee.add(rShoe);
+
+    function setGhostVisual(asGhost) {
+      ghostBodyMeshes.forEach(m => { m.material = asGhost ? ghostMatBody : m.userData.solidMat; m.castShadow = !asGhost; });
+      ghostArmMeshes.forEach(m => { m.material = asGhost ? ghostMatArm : m.userData.solidMat; m.castShadow = !asGhost; });
+    }
+
+    // Green Bowling Ball
+    const ballGroup = new THREE.Group();
+    const ballRadius = 0.108;
+    const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(ballRadius, 24, 24), new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.18, metalness: 0.12 }));
+    ballMesh.castShadow = true; ballGroup.add(ballMesh);
+    const eqRing = new THREE.Mesh(new THREE.TorusGeometry(ballRadius + 0.002, 0.004, 10, 32), new THREE.MeshBasicMaterial({ color: 0xfef08a }));
+    eqRing.rotation.x = Math.PI / 2; ballGroup.add(eqRing);
+    scene.add(ballGroup);
+
+    // =========================================================================
+    // 4. REAL 3D MEDIAPIPE SKELETON RENDERER (YOUR ACTUAL VIDEO IN 3D!)
+    // =========================================================================
+    const REAL_EDGES = [
+      ["l_sh", "r_sh", "sh"],
+      ["l_sh", "l_elb", "body"], ["l_elb", "l_wri", "body"],
+      ["r_sh", "r_elb", "arm"],  ["r_elb", "r_wri", "arm"],
+      ["l_sh", "l_hip", "body"], ["r_sh", "r_hip", "body"], ["l_hip", "r_hip", "body"],
+      ["l_hip", "l_knee", "body"], ["l_knee", "l_ank", "body"], ["l_ank", "l_foot", "body"],
+      ["r_hip", "r_knee", "body"], ["r_knee", "r_ank", "body"], ["r_ank", "r_foot", "body"],
+    ];
+    const realRig = new THREE.Group();
+    scene.add(realRig);
+
+    const matRealBody = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0x9a3412, emissiveIntensity: 0.35, roughness: 0.35 });
+    const matRealArm = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.55, roughness: 0.25 });
+    const matRealSh = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+    const matRealJoint = new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 0.4 });
+
+    const realHead = new THREE.Mesh(new THREE.SphereGeometry(0.10, 16, 16), matRealBody);
+    realRig.add(realHead);
+
+    const realJointSpheres = {};
+    ["l_sh","r_sh","l_elb","r_elb","l_wri","r_wri","l_hip","r_hip","l_knee","r_knee","l_ank","r_ank"].forEach(k => {
+      const s = new THREE.Mesh(new THREE.SphereGeometry(k.startsWith("r_") ? 0.042 : 0.034, 12, 12), matRealJoint);
+      realRig.add(s);
+      realJointSpheres[k] = s;
+    });
+
+    const unitCyl = new THREE.CylinderGeometry(1, 1, 1, 12);
+    const realBones = REAL_EDGES.map(([a, b, kind]) => {
+      const mat = kind === "arm" ? matRealArm : (kind === "sh" ? matRealSh : matRealBody);
+      const rad = kind === "arm" ? 0.034 : (kind === "sh" ? 0.022 : 0.028);
+      const mesh = new THREE.Mesh(unitCyl, mat);
+      mesh.castShadow = true;
+      realRig.add(mesh);
+      return { a, b, rad, mesh };
+    });
+
+    const realBall = new THREE.Mesh(
+      new THREE.SphereGeometry(ballRadius, 24, 24),
+      new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.2, metalness: 0.15 })
+    );
+    realBall.castShadow = true;
+    realRig.add(realBall);
+
+    const UP_VEC = new THREE.Vector3(0, 1, 0);
+    function placeBone(mesh, pA, pB, rad) {
+      const dir = new THREE.Vector3().subVectors(pB, pA);
+      const len = dir.length();
+      if (len < 0.001) { mesh.visible = false; return; }
+      mesh.visible = true;
+      mesh.position.copy(pA).addScaledVector(dir, 0.5);
+      mesh.scale.set(rad, len, rad);
+      mesh.quaternion.setFromUnitVectors(UP_VEC, dir.normalize());
+    }
+
+    // =========================================================================
+    // 5. IDEAL & MISTAKE KEYFRAME TABLES
+    // =========================================================================
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const smoothstep = (t) => t * t * (3 - 2 * t);
+    const D2R = Math.PI / 180;
+
+    const KF_GOOD = [
+      [0.00, 3.10, 0.90, 6,  0,   28,  0,   72,  0,   -18, 26,   2,   -4,   -2,  -4,   0],
+      [0.12, 3.08, 0.89, 8,  0,   32,  0,   68,  0,   -18, 28,   3,   -5,   -2,  -5,   0],
+      [0.24, 2.38, 0.87, 13, 1,   42,  0,   26,  0,   -34, 12,  -14,  -12,  24,  -14,  0],
+      [0.37, 1.62, 0.85, 17, 2,   -6,  0,    6,  0,   -56, -6,   24,  -18, -18,  -16,  0],
+      [0.50, 0.92, 0.83, 21, 3,  -58,  0,    5,  0,   -72, -10, -22,  -22,  22,  -20,  0],
+      [0.645,0.34, 0.60, 27, 3,   14,  0,    4,  0,   -80, -8,   58,  -74, -40,  -12, -14],
+      [0.75, 0.30, 0.61, 24, 2,  144,  0,   24,  0,   -78, -6,   56,  -72, -41,  -11, -15],
+      [1.00, 0.30, 0.61, 24, 2,  144,  0,   24,  0,   -78, -6,   56,  -72, -41,  -11, -15],
+    ];
+    // 1-Handed Hook / Spin: athletic 16° spine tilt, slight load/cup under ball, handshake snap & high follow-through
+    const KF_HOOK = [
+      [0.00, 3.10, 0.90, 8,  2,   28,  0,   76,  0,   -18, 28,   2,   -5,   -2,  -5,   0],
+      [0.12, 3.06, 0.88, 10, 4,   34,  0,   70,  0,   -20, 30,   4,   -6,   -2,  -6,   0],
+      [0.24, 2.34, 0.86, 16, 7,   44, -2,   28, -8,   -38, 14,  -16,  -14,  26,  -16,  0],
+      [0.37, 1.58, 0.83, 22, 11, -10, -4,   16,-14,   -62, -6,   26,  -20, -20,  -18,  0],
+      [0.50, 0.88, 0.80, 26, 15, -72, -4,   20,-18,   -78, -12, -24,  -24,  24,  -22,  0],
+      [0.645,0.32, 0.56, 30, 16,  18,  2,   16, 18,   -84, -10,  62,  -78, -42,  -14, -18],
+      [0.75, 0.28, 0.58, 26, 13, 152,  4,   28, 42,   -80, -8,   60,  -76, -42,  -13, -18],
+      [1.00, 0.28, 0.58, 26, 13, 152,  4,   28, 42,   -80, -8,   60,  -76, -42,  -13, -18],
+    ];
+    // 2-Handed No-Thumb (Belmonte style): deep 26° spine tilt, bent cupped elbow (45-58°), guide hand stays on ball until release!
+    const KF_2H = [
+      [0.00, 3.10, 0.88, 12, 4,   26, -6,   82,  0,    28, 30,   4,   -8,   -4,  -8,   0],
+      [0.12, 3.04, 0.86, 16, 8,   30, -8,   80,  0,    32, 34,   6,  -10,   -4, -10,   0],
+      [0.24, 2.30, 0.82, 24, 14,  20,-10,   58, -8,    36, 22,  -18,  -18,  28,  -20,  0],
+      [0.37, 1.54, 0.78, 32, 20, -24,-10,   52,-12,    42,-16,   28,  -24, -22,  -22,  0],
+      [0.50, 0.84, 0.73, 38, 26, -62, -8,   56,-14,    46,-46,  -26,  -28,  26,  -26,  0],
+      [0.645,0.32, 0.52, 36, 26,  22,  2,   34, 24,    24, 24,   66,  -82, -44,  -16, -20],
+      [0.75, 0.28, 0.56, 28, 18, 148,  6,   36, 48,   -55, 18,   62,  -78, -42,  -14, -18],
+      [1.00, 0.28, 0.56, 28, 18, 148,  6,   36, 48,   -55, 18,   62,  -78, -42,  -14, -18],
+    ];
+    const KF_BAD = [
+      [0.00, 3.10, 0.90, 6,  0,   28,  0,   72,  0,   -18, 26,   2,   -4,   -2,  -4,   0],
+      [0.12, 3.08, 0.89, 8,  0,   32,  0,   68,  0,   -18, 28,   3,   -5,   -2,  -5,   0],
+      [0.24, 2.38, 0.88, 12, 4,   40, 12,   30, 15,   -30, 10,  -14,  -10,  22,  -12,  0],
+      [0.37, 1.62, 0.86, 15, 8,  -10, 18,   14, 30,   -50, -4,   22,  -14, -16,  -14,  0],
+      [0.50, 0.92, 0.84, 18, 13, -82, 26,   18, 45,   -68, -8,  -20,  -16,  20,  -16,  0],
+      [0.645,0.34, 0.78, 16, 23,  18, 28,   34, 82,   -76, -4,   24,  -28, -52,  -62, -26],
+      [0.75, 0.31, 0.79, 15, 22,  48, 24,   68, 88,   -68, -2,   22,  -25, -48,  -58, -24],
+      [1.00, 0.31, 0.79, 15, 22,  48, 24,   68, 88,   -68, -2,   22,  -25, -48,  -58, -24],
+    ];
+
+    function sampleKF(table, u) {
+      if (u <= table[0][0]) return table[0];
+      if (u >= table[table.length - 1][0]) return table[table.length - 1];
+      for (let i = 0; i < table.length - 1; i++) {
+        const a = table[i], b = table[i + 1];
+        if (u >= a[0] && u <= b[0]) {
+          const t = smoothstep((u - a[0]) / Math.max(1e-5, b[0] - a[0]));
+          return a.map((v, k) => k === 0 ? u : lerp(v, b[k], t));
+        }
+      }
+      return table[table.length - 1];
+    }
+
+    // =========================================================================
+    // 6. STATE & REAL THROW INTERPOLATION
+    // =========================================================================
+    let mode = "real"; // "real" | "good" | "bad"
+    let bowlerStyle = "1h_straight"; // "1h_straight" | "1h_hook" | "2h"
+    let bowlerHand = "right";        // "right" | "left"
+    let playing = true;
+    let speed = 0.4;
+    let simU = 0.645;
+    const CYCLE_S = 5.4;
+    let REAL_DATA = null;
+
+    const guides = { ghost: true, split: false, plane: true, arc: true };
+
+    function sampleRealPose(u) {
+      if (!REAL_DATA || !REAL_DATA.frames.length) return null;
+      const fs = REAL_DATA.frames;
+      // Hide real skeleton cleanly before full body enters camera frame (no frozen/glitched start pose!)
+      if (u < fs[0].u - 0.02) return null;
+      if (u <= fs[0].u) return fs[0];
+      if (u >= fs[fs.length - 1].u) return fs[fs.length - 1];
+      for (let i = 0; i < fs.length - 1; i++) {
+        const a = fs[i], b = fs[i + 1];
+        if (u >= a.u && u <= b.u) {
+          const t = (u - a.u) / Math.max(1e-5, b.u - a.u);
+          const j = {};
+          for (const k of Object.keys(a.j)) {
+            j[k] = [lerp(a.j[k][0], b.j[k][0], t), lerp(a.j[k][1], b.j[k][1], t), lerp(a.j[k][2], b.j[k][2], t)];
+          }
+          return { u, dip_deg: lerp(a.dip_deg, b.dip_deg, t), elbow_deg: lerp(a.elbow_deg, b.elbow_deg, t), j };
+        }
+      }
+      return fs[fs.length - 1];
+    }
+
+    function activeIdealTable() {
+      if (bowlerStyle === "2h") return KF_2H;
+      if (bowlerStyle === "1h_hook") return KF_HOOK;
+      return KF_GOOD;
+    }
+
+    function applySynthetic(u, which, xOffset = 0, recordOnly = false) {
+      const hSign = bowlerHand === "left" ? -1 : 1;
+      const kf = sampleKF(which === "bad" ? KF_BAD : activeIdealTable(), u);
+      const [, z, hipY, fLean, sDip, rShX, rShZ, rElX, handTwist, lShZ, lShX, lHipX, lKneeX, rHipX, rKneeX, rHipZ] = kf;
+
+      bowler.scale.set(hSign, 1, 1);
+      guidePlaneGroup.position.x = (bowlerHand === "left" ? -PLANE_X * 2 : 0);
+      bowler.position.set(-0.045 * hSign + xOffset, 0, z);
+      pelvis.position.set(0, hipY, 0);
+      spine.rotation.set(-fLean * D2R, 0, -sDip * D2R);
+      headGroup.rotation.set(fLean * 0.72 * D2R, 0, sDip * 0.65 * D2R);
+      rShoulder.rotation.set(rShX * D2R, 0, rShZ * D2R);
+      rElbow.rotation.set(rElX * D2R, 0, 0);
+      rHand.rotation.set(0, handTwist * D2R, 0);
+      lShoulder.rotation.set(lShX * D2R, 0, lShZ * D2R);
+      lElbow.rotation.set((bowlerStyle === "2h" && u <= 0.66 ? 58 : 16) * D2R, 0, 0);
+      lHip.rotation.set(lHipX * D2R, 0, 0);
+      lKnee.rotation.set(lKneeX * D2R, 0, 0);
+      rHip.rotation.set(rHipX * D2R, 0, rHipZ * D2R);
+      rKnee.rotation.set(rKneeX * D2R, 0, 0);
+
+      bowler.updateMatrixWorld(true);
+      const lW = new THREE.Vector3(), rW = new THREE.Vector3();
+      lShoe.getWorldPosition(lW); rShoe.getWorldPosition(rW);
+      pelvis.position.y += (0.034 - Math.min(lW.y, rW.y));
+      bowler.updateMatrixWorld(true);
+
+      const wristW = new THREE.Vector3();
+      rHand.getWorldPosition(wristW);
+      if (recordOnly) return wristW;
+
+      const dipWarn = bowlerStyle === "2h" ? 40 : (bowlerStyle === "1h_hook" ? 26 : 14);
+      shBarMat.color.setHex(Math.abs(sDip) > dipWarn ? 0xef4444 : 0x22c55e);
+      solidMats.arm.color.setHex(Math.abs(rShZ) > 16 ? 0xef4444 : 0x06b6d4);
+
+      const rToeW = new THREE.Vector3(0, -0.45, -0.14);
+      rKnee.localToWorld(rToeW);
+      kickRing.position.set(rToeW.x, 0.008, rToeW.z);
+      const toeOk = rToeW.y < 0.09;
+      kickRing.visible = (mode !== "real") && u >= 0.56;
+      kickRing.material.color.setHex(toeOk ? 0x22c55e : 0xef4444);
+
+      const handBall = which === "bad" ? new THREE.Vector3(0, -0.11, -0.04) : new THREE.Vector3(0, -0.02, -0.11);
+      rHand.localToWorld(handBall);
+      if (u <= 0.645) {
+        ballGroup.position.copy(handBall);
+        if (ballGroup.position.y < ballRadius + 0.002) ballGroup.position.y = ballRadius + 0.002;
+        ballGroup.rotation.set(0, 0, 0);
+      } else {
+        const tRoll = (u - 0.645) / (0.88 - 0.645);
+        const tc = Math.min(tRoll, 1.15);
+        const tn = Math.min(tc, 1.0);
+        let bx;
+        if (which === "bad") {
+          bx = lerp(0.34, 0.44, tn) * hSign + xOffset;
+        } else if (bowlerStyle === "2h") {
+          // Classic sweeping 2-handed hook: starts inside -> swings out to breakpoint (tn=0.68) -> snaps hard into pocket!
+          const breakOut = Math.sin(tn * Math.PI) * 0.24;
+          bx = (lerp(-0.08, 0.04, tn) + breakOut) * hSign + xOffset;
+        } else if (bowlerStyle === "1h_hook") {
+          // Smooth reactive 1-handed hook curve into pocket
+          const breakOut = Math.sin(tn * Math.PI) * 0.14;
+          bx = (lerp(0.10, 0.045, tn) + breakOut) * hSign + xOffset;
+        } else {
+          bx = lerp(PLANE_X, 0.045, tn) * hSign + xOffset;
+        }
+        let by = ballRadius;
+        if (which === "bad" && tRoll < 0.14) by += Math.abs(Math.sin((tRoll / 0.14) * Math.PI * 1.5)) * 0.14 * (1 - tRoll / 0.14);
+        ballGroup.position.set(bx, by, lerp(0.10, -18.3, tc));
+        ballGroup.rotation.x = -tc * (bowlerStyle === "2h" ? 56 : (bowlerStyle === "1h_hook" ? 44 : 34));
+        ballGroup.rotation.z = bowlerStyle === "1h_straight" ? 0 : tc * (bowlerStyle === "2h" ? 18 : 10) * hSign;
+      }
+      return { wristW, sDip, rShZ, toeOk };
+    }
+
+    function updateScene(u) {
+      const isReal = mode === "real" && REAL_DATA;
+      const splitOffset = (isReal && guides.split) ? -0.45 : 0.0;
+      const realOffset = (isReal && guides.split) ? 0.45 : 0.0;
+
+      // 1. Update Ideal/Ghost or Bad Bowler
+      setGhostVisual(isReal);
+      bowler.visible = !isReal || guides.ghost;
+      ballGroup.visible = !isReal;
+      const syn = applySynthetic(u, mode === "bad" ? "bad" : "good", splitOffset, false);
+
+      // 2. Update Real 3D Skeleton (when in Real Mode!)
+      realRig.visible = !!isReal;
+      realArcLine.visible = !!isReal && guides.arc;
+      ghostArcLine.visible = guides.arc && (!isReal || guides.ghost);
+      driftLine.visible = !!isReal && guides.ghost && !guides.split && u <= 0.78;
+
+      if (isReal) {
+        const rp = sampleRealPose(u);
+        if (!rp) {
+          realRig.visible = false;
+          driftLine.visible = false;
+          document.getElementById("phaseBadge").textContent = "ENTERING FRAME...";
+          document.getElementById("coachText").textContent = `${REAL_DATA.title} — Full body enters camera view at Step 2–3 (scrub to 04 Backswing or 05 Release!).`;
+          document.getElementById("scrubber").value = Math.round(u * 1000);
+          return;
+        }
+        const vecs = {};
+        for (const [k, [x, y, z]] of Object.entries(rp.j)) {
+          vecs[k] = new THREE.Vector3(x + realOffset, y, z);
+        }
+        realHead.position.copy(vecs.nose);
+        for (const [k, sph] of Object.entries(realJointSpheres)) sph.position.copy(vecs[k]);
+        realBones.forEach(b => placeBone(b.mesh, vecs[b.a], vecs[b.b], b.rad));
+
+        // Color real shoulder bar & arm by actual dip/drift!
+        const realDip = Math.abs(rp.dip_deg);
+        matRealSh.color.setHex(realDip > 14 ? 0xef4444 : 0x22c55e);
+
+        // Real bowling ball: follows real right wrist until release (u=0.645), then rolls!
+        const rw = vecs.r_wri;
+        if (u <= 0.645) {
+          realBall.position.set(rw.x, Math.max(ballRadius, rw.y - 0.08), rw.z - 0.06);
+        } else {
+          const relFrame = sampleRealPose(0.645);
+          const relX = relFrame.j.r_wri[0] + realOffset;
+          const tRoll = (u - 0.645) / (0.88 - 0.645);
+          const tc = Math.min(tRoll, 1.15);
+          const driftFactor = (relFrame.j.r_wri[0] - PLANE_X) * 1.4;
+          realBall.position.set(lerp(relX, 0.045 + driftFactor + realOffset, Math.min(tc, 1)), ballRadius, lerp(0.10, -18.3, tc));
+        }
+
+        // Compute true biomechanical 3D Wrist Drift (subtracting visual side-by-side layout offset!)
+        const visualShift = realOffset - splitOffset;
+        const rwAligned = new THREE.Vector3(rw.x - visualShift, rw.y, rw.z);
+        const dx_cm = (rwAligned.x - syn.wristW.x) * 100;
+        const dist_cm = rwAligned.distanceTo(syn.wristW) * 100;
+        const dist_in = dist_cm / 2.54;
+        driftLineGeo.setFromPoints([rw, syn.wristW]);
+        driftLineMat.color.setHex(Math.abs(dx_cm) > 12 ? 0xef4444 : (Math.abs(dx_cm) > 6 ? 0xf59e0b : 0x22c55e));
+
+        // Update HUD for Real vs Ghost!
+        document.getElementById("mk1").textContent = "Your Dip (Ghost 3°)";
+        const mDip = document.getElementById("mDip");
+        mDip.textContent = `${realDip.toFixed(1)}°`;
+        mDip.className = "mv " + (realDip <= 14 ? "c-ok" : "c-bad");
+
+        document.getElementById("mk2").textContent = "Wrist vs Ghost";
+        const mPath = document.getElementById("mPath");
+        const dirTxt = Math.abs(dx_cm) < 5 ? "ON GHOST ✓" : (dx_cm > 0 ? `+${dx_cm.toFixed(0)}cm RIGHT` : `${dx_cm.toFixed(0)}cm LEFT`);
+        mPath.textContent = dirTxt;
+        mPath.className = "mv " + (Math.abs(dx_cm) <= 8 ? "c-ok" : (Math.abs(dx_cm) <= 15 ? "c-org" : "c-bad"));
+
+        document.getElementById("mk3").textContent = "3D Gap / Elbow";
+        const mFoot = document.getElementById("mFoot");
+        mFoot.textContent = `${dist_in.toFixed(1)}" • ${rp.elbow_deg.toFixed(0)}°`;
+        mFoot.className = "mv c-cyan";
+
+        const badge = document.getElementById("phaseBadge");
+        badge.textContent = u < 0.56 ? "REAL APPROACH" : (u < 0.68 ? "REAL RELEASE vs GHOST" : "REAL FOLLOW-THROUGH");
+        badge.className = "phase-badge real";
+        document.getElementById("coachText").textContent =
+          `${REAL_DATA.title} — ${REAL_DATA.subtitle} (3D wrist gap: ${dist_cm.toFixed(0)} cm / ${dist_in.toFixed(1)} in)`;
+      } else {
+        document.getElementById("mk1").textContent = "Shoulder Dip";
+        const mDip = document.getElementById("mDip");
+        mDip.textContent = `${Math.abs(syn.sDip).toFixed(1)}°`;
+        mDip.className = "mv " + (Math.abs(syn.sDip) <= 14 ? "c-ok" : "c-bad");
+
+        document.getElementById("mk2").textContent = "Swing Path";
+        const mPath = document.getElementById("mPath");
+        mPath.textContent = Math.abs(syn.rShZ) <= 10 ? "ON-LINE" : "WIDE RIGHT!";
+        mPath.className = "mv " + (Math.abs(syn.rShZ) <= 10 ? "c-ok" : "c-bad");
+
+        document.getElementById("mk3").textContent = "Right Foot";
+        const mFoot = document.getElementById("mFoot");
+        mFoot.textContent = u < 0.56 ? "WALKING" : (syn.toeOk ? "TOE ON FLOOR ✓" : "LIFTED (WOBBLE)");
+        mFoot.className = "mv " + (u < 0.56 ? "c-cyan" : (syn.toeOk ? "c-ok" : "c-bad"));
+
+        const badge = document.getElementById("phaseBadge");
+        badge.textContent = mode === "bad" ? "MISTAKE DEMO" : "IDEAL FORM";
+        badge.className = "phase-badge" + (mode === "bad" ? " bad" : "");
+        document.getElementById("coachText").textContent = mode === "bad"
+          ? "Watch shoulders dip +23°, right arm flare outside green plane, right foot lift off floor, and arm brake low."
+          : "LOW left knee, RIGHT TOE dragging on floor (kickstand), shoulders level, straight down green line → tall past right ear!";
+      }
+
+      // Pin scatter at u = 0.88
+      const hitT = Math.max(0, (u - 0.88) / 0.12);
+      const badHit = (mode === "bad");
+      pins.forEach(p => {
+        if (hitT <= 0 || (badHit && !p.hitInBad)) {
+          p.group.position.copy(p.base); p.group.rotation.set(0, 0, 0);
+        } else {
+          const e = 1 - Math.pow(1 - Math.min(1, hitT), 2);
+          p.group.position.set(p.base.x + p.vx * e * 0.9, Math.max(0.05, Math.sin(Math.min(1, hitT) * Math.PI) * 0.45), p.base.z + p.vz * e * 0.9);
+          p.group.rotation.set(p.rx * e, 0, p.rz * e);
+        }
+      });
+
+      document.getElementById("scrubber").value = Math.round(u * 1000);
+    }
+
+    function rebuildArcs() {
+      const splitOff = (mode === "real" && guides.split) ? -0.45 : 0.0;
+      const gPts = [];
+      for (let i = 0; i <= 70; i++) gPts.push(applySynthetic((i / 70) * 0.76, mode === "bad" ? "bad" : "good", splitOff, true).clone());
+      ghostArcLine.geometry.setFromPoints(gPts);
+      ghostArcLine.material.color.setHex(mode === "bad" ? 0xef4444 : 0x22c55e);
+
+      if (REAL_DATA && REAL_DATA.frames.length) {
+        const rOff = guides.split ? 0.45 : 0.0;
+        const rawPts = REAL_DATA.frames.map(f => new THREE.Vector3(f.j.r_wri[0] + rOff, f.j.r_wri[1], f.j.r_wri[2]));
+        // Subsample + Catmull-Rom spline smooths out single-camera depth (Z) jitter!
+        const step = Math.max(1, Math.floor(rawPts.length / 8));
+        const ctrl = rawPts.filter((_, idx) => idx % step === 0 || idx === rawPts.length - 1);
+        const smoothPts = ctrl.length >= 3 ? new THREE.CatmullRomCurve3(ctrl).getPoints(60) : rawPts;
+        realArcLine.geometry.setFromPoints(smoothPts);
+      }
+      updateScene(simU);
+    }
+
+    // =========================================================================
+    // 7. LOADING REAL 3D THROWS (LOCAL + LIVE SESSIONS)
+    // =========================================================================
+    window.loadRealThrowByUrl = async (url) => {
+      if (!url) return;
+      try {
+        const res = await fetch(url);
+        REAL_DATA = await res.json();
+        rebuildArcs();
+      } catch (e) {
+        document.getElementById("coachText").textContent = "Could not load 3D throw JSON: " + e;
+      }
+    };
+
+    async function loadThrowList(preselectUrl = null) {
+      const sel = document.getElementById("realSelect");
+      let list = [];
+      try {
+        const r = await fetch("/api/3d-throws");
+        if (r.ok) list = await r.json();
+      } catch {}
+      if (!list.length) {
+        try {
+          const r2 = await fetch("./real_throws/index.json");
+          if (r2.ok) list = await r2.json();
+        } catch {}
+      }
+      if (!list.length) {
+        sel.innerHTML = `<option value="">No real 3D throws found yet</option>`;
+        setMode("good");
+        return;
+      }
+      sel.innerHTML = list.map(item => `<option value="${item.url}">${item.title}</option>`).join("");
+      const targetUrl = preselectUrl || list[0].url;
+      if (preselectUrl && !list.some(x => x.url === preselectUrl)) {
+        const opt = document.createElement("option");
+        opt.value = preselectUrl; opt.textContent = "LIVE THROW (Opened from App)";
+        sel.prepend(opt);
+      }
+      sel.value = targetUrl;
+      await loadRealThrowByUrl(targetUrl);
+    }
+
+    // =========================================================================
+    // 8. CAMERA PRESETS & UI HOOKS
+    // =========================================================================
+    const CAM_PRESETS = {
+      behind: { pos: [0.25, 1.82, 6.35], target: [0.05, 0.72, -1.0] },
+      side:   { pos: [3.30, 1.15, 0.85], target: [0.05, 0.72, 0.55] },
+      front:  { pos: [0.15, 1.35, -3.30], target: [0.05, 0.80, 0.55] },
+      hand:   { pos: [1.25, 0.80, 1.40], target: [0.16, 0.55, 0.25] },
+      top:    { pos: [0.0, 7.00, 3.60], target: [0.0, 0.0, -4.0] },
+    };
+
+    window.setCam = (name) => {
+      const p = CAM_PRESETS[name]; if (!p) return;
+      camera.position.set(...p.pos); controls.target.set(...p.target); controls.update();
+      document.querySelectorAll("[id^='cam-']").forEach(el => el.classList.remove("cam-active"));
+      document.getElementById("cam-" + name)?.classList.add("cam-active");
+      if (name === "hand") { simU = 0.645; playing = false; syncPlayBtn(); updateScene(simU); }
+    };
+
+    window.setStyle = (st) => {
+      if (!["1h_straight", "1h_hook", "2h"].includes(st)) return;
+      bowlerStyle = st;
+      ["1h_straight", "1h_hook", "2h"].forEach(k => {
+        const el = document.getElementById("st-" + k);
+        if (el) el.className = "btn sm" + (k === st ? " ok-active" : "");
+      });
+      rebuildArcs();
+    };
+    window.setHand = (hd) => {
+      bowlerHand = hd === "left" ? "left" : "right";
+      const el = document.getElementById("hd-toggle");
+      if (el) el.textContent = bowlerHand === "left" ? "LH" : "RH";
+      rebuildArcs();
+    };
+    window.toggleHand = () => setHand(bowlerHand === "right" ? "left" : "right");
+
+    window.setMode = (m) => {
+      mode = m;
+      document.getElementById("btnReal").className = "btn" + (m === "real" ? " real-active" : "");
+      document.getElementById("btnGood").className = "btn" + (m === "good" ? " ok-active" : "");
+      document.getElementById("btnBad").className = "btn" + (m === "bad" ? " bad-active" : "");
+      document.getElementById("realSelect").className = "throw-picker" + (m === "real" ? "" : " hidden");
+      rebuildArcs();
+    };
+
+    function syncPlayBtn() { document.getElementById("btnPlay").textContent = playing ? "⏸ Pause" : "▶ Play"; }
+    window.togglePlay = () => { playing = !playing; syncPlayBtn(); };
+    window.setSpeed = (s) => {
+      speed = s;
+      document.querySelectorAll("[id^='sp-']").forEach(el => el.classList.remove("cam-active"));
+      document.getElementById({ 0.15:"sp-015", 0.4:"sp-04", 0.7:"sp-07", 1.0:"sp-10" }[s])?.classList.add("cam-active");
+    };
+    window.onScrub = (val) => { playing = false; syncPlayBtn(); simU = Number(val) / 1000; updateScene(simU); };
+    window.jumpTo = (u) => { playing = false; syncPlayBtn(); simU = u; updateScene(simU); };
+
+    window.toggleGuide = (key) => {
+      guides[key] = !guides[key];
+      guidePlaneGroup.visible = guides.plane;
+      if (key === "ghost") {
+        const b = document.getElementById("togGhost");
+        b.textContent = `Green Ghost: ${guides.ghost ? "ON" : "OFF"}`;
+        b.className = "btn sm" + (guides.ghost ? " ok-active" : "");
+      } else if (key === "split") {
+        const b = document.getElementById("togSplit");
+        b.textContent = `Layout: ${guides.split ? "Side-by-Side" : "Overlaid"}`;
+        b.className = "btn sm" + (guides.split ? " cam-active" : "");
+      } else if (key === "plane") {
+        const b = document.getElementById("togPlane");
+        b.textContent = `Green Plane: ${guides.plane ? "ON" : "OFF"}`;
+        b.className = "btn sm" + (guides.plane ? " ok-active" : "");
+      } else if (key === "arc") {
+        const b = document.getElementById("togArc");
+        b.textContent = `Arcs: ${guides.arc ? "ON" : "OFF"}`;
+        b.className = "btn sm" + (guides.arc ? " ok-active" : "");
+      }
+      rebuildArcs();
+    };
+
+    window.addEventListener("keydown", (e) => {
+      if (e.code === "Space" && document.activeElement?.tagName !== "INPUT") { e.preventDefault(); togglePlay(); }
+    });
+
+    // =========================================================================
+    // 9. IN-APP AI COACH CHAT + LIVE 3D CAMERA/POSE CONTROL
+    // =========================================================================
+    const CHAT_HIST = [];
+    window.toggleChat = () => document.getElementById("chatDrawer").classList.toggle("open");
+    window.quickAsk = (txt) => { document.getElementById("chatInput").value = txt; sendChat(new Event("submit")); };
+
+    function applyChatCommands(reply) {
+      const camM = reply.match(/\[CAM:(behind|side|front|hand|top)\]/i);
+      if (camM) window.setCam(camM[1].toLowerCase());
+      const modeM = reply.match(/\[MODE:(real|good|bad)\]/i);
+      if (modeM) window.setMode(modeM[1].toLowerCase());
+      const jumpM = reply.match(/\[JUMP:([0-9.]+)\]/i);
+      if (jumpM) window.jumpTo(Math.min(1, Math.max(0, parseFloat(jumpM[1]))));
+      const splitM = reply.match(/\[SPLIT:(on|off)\]/i);
+      if (splitM && ((splitM[1].toLowerCase() === "on") !== guides.split)) window.toggleGuide("split");
+      return reply.replace(/\[(CAM|MODE|JUMP|SPLIT):[^\]]+\]/gi, "").trim();
+    }
+
+    window.sendChat = async (e) => {
+      e.preventDefault();
+      const inp = document.getElementById("chatInput");
+      const msg = inp.value.trim();
+      if (!msg) return;
+      inp.value = "";
+      const box = document.getElementById("chatMsgs");
+      const append = (role, text) => {
+        const d = document.createElement("div");
+        d.className = "cmsg " + role;
+        d.textContent = text;
+        box.appendChild(d);
+        box.scrollTop = box.scrollHeight;
+        return d;
+      };
+      append("user", msg);
+      CHAT_HIST.push({ role: "user", text: msg });
+      const thinkingEl = append("ai", "Thinking...");
+      document.getElementById("chatSend").disabled = true;
+
+      const ctx = {
+        page: "3D Bowling Form Simulator",
+        mode,
+        active_real_throw: REAL_DATA ? REAL_DATA.title : null,
+        current_phase_u: Number(simU.toFixed(3)),
+        phase_label: document.getElementById("phaseBadge").textContent,
+        shoulder_dip: document.getElementById("mDip").textContent,
+        wrist_drift: document.getElementById("mPath").textContent,
+        arm_or_foot: document.getElementById("mFoot").textContent,
+        ghost_visible: guides.ghost,
+        side_by_side: guides.split,
+      };
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: msg,
+            model: document.getElementById("chatModel").value,
+            context: ctx,
+            history: CHAT_HIST.slice(-6),
+          }),
+        });
+        const data = await res.json();
+        const cleanReply = applyChatCommands(data.reply || "No reply.");
+        thinkingEl.textContent = cleanReply;
+        CHAT_HIST.push({ role: "assistant", text: cleanReply });
+      } catch (err) {
+        thinkingEl.textContent = "Chat error: " + err;
+      } finally {
+        document.getElementById("chatSend").disabled = false;
+      }
+    };
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Listen for AI Coach & profile commands forwarded from the combined main app!
+    window.addEventListener("message", (ev) => {
+      const d = ev.data;
+      if (!d || d.type !== "3d_cmd") return;
+      if (d.key === "CAM") setCam(d.val);
+      if (d.key === "MODE") setMode(d.val);
+      if (d.key === "STYLE") setStyle(d.val);
+      if (d.key === "HAND") setHand(d.val);
+      if (d.key === "SPLIT" && ((d.val === "on") !== guides.split)) toggleGuide("split");
+      if (d.key === "JUMP") {
+        const map = { setup: 0.06, push: 0.22, back: 0.50, down: 0.58, release: 0.645, follow: 0.76 };
+        const val = map[d.val] !== undefined ? map[d.val] : parseFloat(d.val);
+        if (!Number.isNaN(val)) jumpTo(Math.min(1, Math.max(0, val)));
+      }
+    });
+
+    // Populate AI chat model dropdown dynamically from /api/chat/config
+    fetch("/api/chat/config").then(r => r.ok ? r.json() : null).then(cfg => {
+      const sel = document.getElementById("chatModel");
+      if (cfg && cfg.models && cfg.models.length && sel) {
+        sel.innerHTML = cfg.models.map(m => `<option value="${m.id}">${m.label}</option>`).join("");
+      }
+    }).catch(() => {});
+
+    // Boot
+    const qp = new URLSearchParams(window.location.search);
+    if (qp.get("style")) setStyle(qp.get("style"));
+    if (qp.get("hand")) setHand(qp.get("hand"));
+    // Compact embed mode when shown inline inside the main app (hides duplicate chat button!)
+    if (qp.get("embed") === "1") {
+      document.querySelector(".chat-fab")?.remove();
+      document.getElementById("chatDrawer")?.remove();
+      document.querySelector(".title")?.remove();
+      document.querySelector(".hint")?.remove();
+      document.querySelector(".phases-row")?.remove();
+    }
+    setCam(qp.get("cam") || "behind");
+    if (qp.get("mode")) setMode(qp.get("mode"));
+    if (qp.has("u")) { simU = Number(qp.get("u")); playing = false; syncPlayBtn(); }
+    loadThrowList(qp.get("real")).then(() => {
+      if (qp.get("split") === "1") toggleGuide("split");
+      updateScene(simU);
+    });
+
+    let lastT = performance.now();
+    function tick(now) {
+      requestAnimationFrame(tick);
+      const dt = Math.min(0.05, (now - lastT) / 1000);
+      lastT = now;
+      if (playing) {
+        simU = (simU + (dt * speed) / CYCLE_S) % 1.0;
+        updateScene(simU);
+      }
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>

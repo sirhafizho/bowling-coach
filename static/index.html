@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bowling Coach</title>
+  <style>
+    :root {
+      --bg: #0B0E14;
+      --card: #131822;
+      --card-2: #1A2130;
+      --border: #252E40;
+      --text: #F3F6FA;
+      --muted: #8E9BAE;
+      --green: #22C55E;
+      --amber: #F59E0B;
+      --red: #EF4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 20px 20px 64px; }
+
+    /* Minimal Top Bar */
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .nav-tabs { display: flex; gap: 6px; background: var(--card); border: 1px solid var(--border); padding: 4px; border-radius: 11px; }
+    .nav-tab {
+      border: none; background: transparent; color: var(--muted);
+      font-size: 13.5px; font-weight: 700; padding: 7px 14px; border-radius: 8px; cursor: pointer;
+    }
+    .nav-tab.active { background: var(--green); color: #05160B; }
+    .sim-view { display: none; width: 100%; height: calc(100vh - 110px); min-height: 620px; border-radius: 16px; overflow: hidden; border: 1px solid var(--border); }
+    .sim-view.show { display: block; }
+    .sim-view iframe, .inline-3d { width: 100%; height: 100%; border: none; display: block; background: #080B10; }
+    .inline-3d { height: 520px; border-radius: 10px; }
+    .pin-banner {
+      background: #0D121B; border: 1px solid #222C3E; border-radius: 10px; padding: 10px 12px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .pin-banner-top { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 800; }
+    .pin-tip { font-size: 12.5px; color: #93C5FD; }
+    .logo { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
+    .logo span { color: var(--green); }
+    .status {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 13px; color: var(--muted); font-weight: 600;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+    .dot.busy { background: var(--amber); animation: blink 0.9s infinite; }
+    @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }
+
+    /* Step 1: One Big Obvious Drop / Upload Box */
+    .drop {
+      background: var(--card);
+      border: 2px dashed #324059;
+      border-radius: 16px;
+      padding: 20px;
+      text-align: center;
+      cursor: pointer;
+      margin-bottom: 18px;
+      transition: all 0.15s ease;
+    }
+    .drop:hover, .drop.dragover { border-color: var(--green); background: #14221C; }
+    .drop-title { font-size: 17px; font-weight: 700; color: var(--text); }
+    .drop-sub { font-size: 13px; color: var(--muted); margin-top: 4px; }
+
+    /* Live Progress Bar */
+    .prog {
+      display: none;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+      margin-bottom: 18px;
+    }
+    .prog.show { display: block; }
+    .prog-row { display: flex; justify-content: space-between; font-size: 14px; font-weight: 700; margin-bottom: 10px; }
+    .prog-bar { height: 8px; background: #232C3D; border-radius: 999px; overflow: hidden; }
+    .prog-fill { height: 100%; background: var(--green); width: 0%; transition: width 0.25s ease; }
+
+    /* Step 2: ONE Big Coaching Cue + 3 Simple Pills */
+    .cue {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-left: 5px solid var(--green);
+      border-radius: 16px;
+      padding: 20px 22px;
+      margin-bottom: 18px;
+    }
+    .cue.warn { border-left-color: var(--amber); }
+    .cue-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+    .cue-label { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+    .cue-title { font-size: 24px; font-weight: 800; margin: 4px 0 6px; letter-spacing: -0.015em; }
+    .cue-desc { font-size: 15px; color: #C5D0DF; max-width: 740px; }
+
+    .pills {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 10px;
+      margin-top: 16px;
+    }
+    @media (max-width: 900px) { .pills { grid-template-columns: repeat(2, 1fr); } }
+    .pill {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .pill-k { font-size: 11.5px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+    .pill-v { font-size: 19px; font-weight: 800; font-family: ui-monospace, Menlo, monospace; }
+    .pill-s { font-size: 11.5px; color: var(--muted); }
+    .GREEN { color: var(--green); }
+    .YELLOW { color: var(--amber); }
+    .RED { color: var(--red); }
+
+    /* Coach Thinking / Reasoning Panel */
+    .think-box {
+      margin-top: 16px;
+      background: #0D121B;
+      border: 1px solid #222C3E;
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .think-head {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase;
+      color: #60A5FA; margin-bottom: 10px;
+    }
+    .think-list { list-style: none; display: flex; flex-direction: column; gap: 7px; }
+    .think-item {
+      font-size: 13.5px; color: #C5D0DF; display: flex; gap: 9px; align-items: flex-start; line-height: 1.4;
+    }
+    .think-ic { font-weight: 900; min-width: 16px; text-align: center; }
+    .think-ic.ok { color: var(--green); }
+    .think-ic.warn { color: var(--amber); }
+    .think-ic.bad { color: var(--red); }
+    .think-ic.decision { color: #60A5FA; }
+    .think-step { color: var(--text); font-weight: 700; margin-right: 4px; }
+
+    .chips-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .chip-good {
+      font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+      background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.35); color: #86EFAC;
+    }
+    .chip-fix {
+      font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+      background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #FCD34D;
+    }
+
+    .phase-strip {
+      display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 12px;
+    }
+    @media (max-width: 780px) { .phase-strip { grid-template-columns: repeat(3, 1fr); } }
+    .pcell {
+      background: var(--card-2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 7px 8px; font-size: 11.5px;
+    }
+    .pcell-n { font-weight: 800; color: #93C5FD; font-size: 10.5px; letter-spacing: 0.03em; }
+    .pcell-v { font-family: ui-monospace, Menlo, monospace; color: var(--text); margin-top: 2px; font-weight: 700; }
+
+    /* Live Thinking Stream during processing */
+    .live-log {
+      margin-top: 10px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: #93C5FD;
+      display: flex; flex-direction: column; gap: 3px;
+    }
+
+    /* Step 3: Side-by-Side Replay + Hand Zoom */
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 840px) { .grid { grid-template-columns: 1fr; } }
+    .box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .box-head { display: flex; justify-content: space-between; align-items: center; }
+    .box-head h3 { font-size: 15px; font-weight: 700; color: #DCE4F0; }
+
+    video {
+      width: 100%;
+      max-height: 520px;
+      border-radius: 10px;
+      background: #000;
+      object-fit: contain;
+    }
+    .zoom-img {
+      width: 100%;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      cursor: zoom-in;
+      display: block;
+    }
+
+    .btn {
+      border: 1px solid #324059;
+      background: var(--card-2);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 700;
+      padding: 7px 13px;
+      border-radius: 9px;
+      cursor: pointer;
+    }
+    .btn:hover { background: #242E42; }
+    .btn.active { background: var(--green); color: #05160B; border-color: var(--green); }
+    .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+
+    /* Throw tabs (only shown if clip has 2+ throws) */
+    .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+
+    /* Collapsible More Details + History */
+    details {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
+    }
+    summary {
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--muted);
+      list-style: none;
+    }
+    summary::-webkit-details-marker { display: none; }
+    summary:hover { color: var(--text); }
+
+    .hist {
+      display: flex; gap: 10px; overflow-x: auto; margin-top: 12px; padding-bottom: 4px;
+    }
+    .hcard {
+      min-width: 165px;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .hcard.active { border-color: var(--green); }
+    .hcard-t { font-size: 11.5px; color: var(--muted); }
+    .hcard-v { font-size: 16px; font-weight: 800; margin-top: 3px; }
+
+    .lb {
+      position: fixed; inset: 0; background: rgba(5,7,11,0.94);
+      display: none; align-items: center; justify-content: center; z-index: 9999; padding: 20px; cursor: zoom-out;
+    }
+    .lb.open { display: flex; }
+    .lb img { max-width: 96vw; max-height: 94vh; border-radius: 10px; }
+
+    /* Floating AI Coach Chat */
+    .chat-fab {
+      position: fixed; right: 18px; bottom: 18px; z-index: 40;
+      background: linear-gradient(135deg, #22C55E, #06B6D4);
+      color: #04130B; font-weight: 800; font-size: 14px;
+      border: none; border-radius: 999px; padding: 12px 18px;
+      cursor: pointer; box-shadow: 0 10px 28px rgba(0,0,0,0.5);
+    }
+    .chat-drawer {
+      position: fixed; right: 18px; bottom: 72px; width: 390px; max-width: calc(100vw - 36px);
+      height: 500px; max-height: calc(100vh - 110px); z-index: 40;
+      background: #0F141E; border: 1px solid #324059; border-radius: 16px;
+      display: none; flex-direction: column; overflow: hidden; box-shadow: 0 18px 48px rgba(0,0,0,0.6);
+    }
+    .chat-drawer.open { display: flex; }
+    .chat-head {
+      padding: 12px 14px; border-bottom: 1px solid #252E40;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    }
+    .chat-head select { background: #0B0E14; color: #86EFAC; border: 1px solid #324059; border-radius: 7px; padding: 4px 7px; font-size: 11.5px; font-weight: 700; }
+    .chat-msgs { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
+    .cmsg { padding: 9px 12px; border-radius: 11px; font-size: 13px; line-height: 1.45; white-space: pre-wrap; max-width: 92%; }
+    .cmsg.user { align-self: flex-end; background: #1E3A5F; color: #F8FAFC; }
+    .cmsg.ai { align-self: flex-start; background: #161E2E; border: 1px solid #252E40; color: #E2E8F0; }
+    .chat-in { display: flex; gap: 7px; padding: 10px 12px; border-top: 1px solid #252E40; background: #0B0E14; }
+    .chat-in input { flex: 1; background: #151C2B; border: 1px solid #324059; color: #FFF; border-radius: 9px; padding: 8px 11px; font-size: 13px; outline: none; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+      <div class="logo">Bowling Coach <span>AI</span></div>
+      <div class="nav-tabs">
+        <button class="nav-tab active" id="tabLive" onclick="switchPage('live')">🎳 Live Coach</button>
+        <button class="nav-tab" id="tab3D" onclick="switchPage('3d')">🧊 3D Form Simulator</button>
+      </div>
+    </div>
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+      <div class="nav-tabs" title="Choose your bowling style">
+        <button class="nav-tab active" id="prof-1h_straight" onclick="setProfile('1h_straight', null)" style="padding:5px 10px; font-size:12px;">1H Straight</button>
+        <button class="nav-tab" id="prof-1h_hook" onclick="setProfile('1h_hook', null)" style="padding:5px 10px; font-size:12px;">1H Hook</button>
+        <button class="nav-tab" id="prof-2h" onclick="setProfile('2h', null)" style="padding:5px 10px; font-size:12px;">2-Handed</button>
+      </div>
+      <div class="nav-tabs" title="Handedness">
+        <button class="nav-tab active" id="hand-right" onclick="setProfile(null, 'right')" style="padding:5px 9px; font-size:12px;">RH</button>
+        <button class="nav-tab" id="hand-left" onclick="setProfile(null, 'left')" style="padding:5px 9px; font-size:12px;">LH</button>
+      </div>
+      <div class="status"><span class="dot" id="dot"></span><span id="statusTxt">Ready</span></div>
+    </div>
+  </div>
+
+  <!-- Full Embedded 3D Simulator Tab -->
+  <div class="sim-view" id="simPage">
+    <iframe id="simFullFrame" src="about:blank"></iframe>
+  </div>
+
+  <div id="livePage">
+  <!-- 1. Drop / Upload Video -->
+  <div class="drop" id="drop" onclick="document.getElementById('picker').click()">
+    <div class="drop-title">Drop a bowling clip here (or click to choose)</div>
+    <div class="drop-sub">AirDrop to Mac auto-loads too • Use 1080p 60fps for ~6s results</div>
+    <input type="file" id="picker" accept=".mov,.mp4,.m4v,video/*" style="display:none;" onchange="uploadFile(this.files[0])" />
+  </div>
+
+  <!-- Live Progress -->
+  <div class="prog" id="prog">
+    <div class="prog-row"><span id="progMsg">Analyzing...</span><span id="progTime">0.0s</span></div>
+    <div class="prog-bar"><div class="prog-fill" id="progFill"></div></div>
+    <div class="live-log" id="liveLog"></div>
+  </div>
+
+  <!-- 2 & 3. Main Feedback Area -->
+  <div id="main"></div>
+
+  <!-- Collapsible Past Throws -->
+  <details id="histDetails" open>
+    <summary id="histSummary">Session Throws (0)</summary>
+    <div class="hist" id="hist"></div>
+  </details>
+  </div> <!-- end #livePage -->
+</div>
+
+<div class="lb" id="lb" onclick="this.classList.remove('open')">
+  <img id="lbImg" src="" alt="Zoom" />
+</div>
+
+<button class="chat-fab" onclick="toggleChat()">💬 Chat w/ AI Coach</button>
+<div class="chat-drawer" id="chatDrawer">
+  <div class="chat-head">
+    <strong>🤖 AI Bowling Coach</strong>
+    <div style="display:flex; gap:6px; align-items:center;">
+      <select id="chatModel">
+        <option value="ollama:qwen3:1.7b">Ollama Local</option>
+      </select>
+      <button class="btn" style="padding:4px 8px;" onclick="toggleChat()">✕</button>
+    </div>
+  </div>
+  <div class="chat-msgs" id="chatMsgs">
+    <div class="cmsg ai">Ask me about your latest throw—I automatically see your metrics, hand release zoom, and contact sheet!</div>
+  </div>
+  <form class="chat-in" onsubmit="sendLiveChat(event)">
+    <input id="chatInput" placeholder="Ask about your throw..." autocomplete="off" />
+    <button class="btn active" type="submit" id="chatSend">Send</button>
+  </form>
+</div>
+
+<script>
+  let HISTORY = [];
+  let CI = 0, TI = 0, SPEED = 0.5, REPLAY_MODE = "2d";
+  let BOWLER_STYLE = localStorage.getItem("bc_style") || "1h_straight";
+  let BOWLER_HAND = localStorage.getItem("bc_hand") || "right";
+  let T_INT = null, T_START = 0;
+
+  function syncProfileUI() {
+    ["1h_straight", "1h_hook", "2h"].forEach(s => {
+      const el = document.getElementById("prof-" + s);
+      if (el) el.className = "nav-tab" + (s === BOWLER_STYLE ? " active" : "");
+    });
+    ["right", "left"].forEach(h => {
+      const el = document.getElementById("hand-" + h);
+      if (el) el.className = "nav-tab" + (h === BOWLER_HAND ? " active" : "");
+    });
+  }
+
+  async function setProfile(style, hand) {
+    if (style) { BOWLER_STYLE = style; localStorage.setItem("bc_style", style); }
+    if (hand) { BOWLER_HAND = hand; localStorage.setItem("bc_hand", hand); }
+    syncProfileUI();
+    fetch("/api/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ style: BOWLER_STYLE, hand: BOWLER_HAND }),
+    }).catch(() => {});
+    // Sync style & handedness live into embedded 3D frames!
+    [document.getElementById("simFullFrame"), document.querySelector(".inline-3d")].forEach(f => {
+      try {
+        if (f && f.contentWindow) {
+          f.contentWindow.postMessage({ type: "3d_cmd", key: "STYLE", val: BOWLER_STYLE }, "*");
+          f.contentWindow.postMessage({ type: "3d_cmd", key: "HAND", val: BOWLER_HAND }, "*");
+        }
+      } catch {}
+    });
+  }
+
+  function sim3dUrl(poseUrl) {
+    let u = `/3d/?embed=1&style=${encodeURIComponent(BOWLER_STYLE)}&hand=${encodeURIComponent(BOWLER_HAND)}`;
+    if (poseUrl) u += "&real=" + encodeURIComponent(poseUrl);
+    return u;
+  }
+
+  function switchPage(pg) {
+    const is3d = pg === "3d";
+    document.getElementById("livePage").style.display = is3d ? "none" : "block";
+    document.getElementById("simPage").className = "sim-view" + (is3d ? " show" : "");
+    document.getElementById("tabLive").className = "nav-tab" + (is3d ? "" : " active");
+    document.getElementById("tab3D").className = "nav-tab" + (is3d ? " active" : "");
+    if (is3d) {
+      const fr = document.getElementById("simFullFrame");
+      if (fr.src === "about:blank" || !fr.src.includes("/3d/")) fr.src = sim3dUrl("");
+    }
+  }
+
+  async function boot() {
+    syncProfileUI();
+    fetch("/api/chat/config").then(r => r.ok ? r.json() : null).then(cfg => {
+      const sel = document.getElementById("chatModel");
+      if (cfg && cfg.models && cfg.models.length && sel) {
+        sel.innerHTML = cfg.models.map(m => `<option value="${m.id}">${m.label}</option>`).join("");
+      }
+    }).catch(() => {});
+    const d = await (await fetch("/api/state")).json();
+    if (d.status && d.status.profile) {
+      fetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ style: BOWLER_STYLE, hand: BOWLER_HAND }) }).catch(() => {});
+    }
+    HISTORY = d.history || [];
+    onStatus(d.status);
+    draw();
+    const es = new EventSource("/api/events");
+    es.addEventListener("status", (e) => onStatus(JSON.parse(e.data)));
+    es.addEventListener("result", (e) => {
+      HISTORY.unshift(JSON.parse(e.data));
+      CI = 0; TI = 0;
+      draw();
+    });
+  }
+
+  let LIVE_STEPS = [];
+  function onStatus(st) {
+    document.getElementById("dot").className = "dot" + (st.busy ? " busy" : "");
+    document.getElementById("statusTxt").textContent = st.busy ? "Thinking..." : "Ready";
+    const pw = document.getElementById("prog");
+    const logEl = document.getElementById("liveLog");
+    if (st.busy) {
+      pw.classList.add("show");
+      document.getElementById("progMsg").textContent = st.stage;
+      document.getElementById("progFill").style.width = Math.max(8, st.progress || 10) + "%";
+      if (!T_INT) {
+        LIVE_STEPS = [];
+        T_START = st.started_at ? st.started_at * 1000 : Date.now();
+        T_INT = setInterval(() => {
+          document.getElementById("progTime").textContent = ((Date.now() - T_START) / 1000).toFixed(1) + "s";
+        }, 100);
+      }
+      const elap = ((Date.now() - T_START) / 1000).toFixed(1) + "s";
+      if (!LIVE_STEPS.length || LIVE_STEPS[LIVE_STEPS.length - 1].msg !== st.stage) {
+        LIVE_STEPS.push({ t: elap, msg: st.stage });
+        logEl.innerHTML = LIVE_STEPS.map(x => `<div>▸ [${x.t}] ${x.msg}</div>`).join("");
+      }
+    } else {
+      if (T_INT) { clearInterval(T_INT); T_INT = null; }
+      if (st.progress === 100) {
+        document.getElementById("progMsg").textContent = st.stage;
+        document.getElementById("progFill").style.width = "100%";
+        setTimeout(() => { pw.classList.remove("show"); LIVE_STEPS = []; logEl.innerHTML = ""; }, 2800);
+      } else {
+        pw.classList.remove("show");
+      }
+    }
+  }
+
+  function draw() {
+    drawMain();
+    drawHist();
+  }
+
+  function drawMain() {
+    const el = document.getElementById("main");
+    if (!HISTORY.length || !HISTORY[CI] || !HISTORY[CI].throws.length) {
+      el.innerHTML = "";
+      return;
+    }
+    const c = HISTORY[CI];
+    const t = c.throws[Math.min(TI, c.throws.length - 1)];
+    const m = t.metrics, a = t.audio || {}, g = t.grades || {};
+    const dip = Math.abs(m.shoulder_tilt_release_deg);
+    const dipSt = (g.shoulder_level && g.shoulder_level.status) || (dip <= 14 ? "GREEN" : (dip <= 20 ? "YELLOW" : "RED"));
+    const dipLbl = (g.shoulder_level && g.shoulder_level.label) || "Shoulder Dip";
+
+    const pDev = m.swing_plane_mean_abs_sw;
+    const pathSt = (g.swing_plane && g.swing_plane.status) || (pDev <= 0.22 ? "GREEN" : (pDev <= 0.36 ? "YELLOW" : "RED"));
+    const pathTxt = pathSt === "GREEN" ? "ON SLOT" : (pathSt === "YELLOW" ? "SLIGHT DRIFT" : (m.swing_plane_direction || "OFF LINE").toUpperCase());
+
+    const elDeg = m.elbow_angle_mean_deg;
+    const elSt = (g.elbow_pendulum && g.elbow_pendulum.status) || (elDeg >= 155 ? "GREEN" : (elDeg >= 142 ? "YELLOW" : "RED"));
+    const elLbl = (g.elbow_pendulum && g.elbow_pendulum.label) || "Arm Pendulum";
+
+    const ftH = m.follow_through_height_sw;
+    const ftTxt = ftH >= 0.05 ? "HIGH" : (ftH >= -0.10 ? "GOOD" : "LOW");
+    const ftSt = ftH >= -0.05 ? "GREEN" : "YELLOW";
+
+    const sndRaw = (a.release_sound_flag || "N/A").replace(/_/g, " ");
+    const sndSt = sndRaw.includes("SMOOTH") ? "GREEN" : (sndRaw.includes("LOUD") ? "RED" : "YELLOW");
+    const pinSub = a.pin_crash_detected ? (a.est_ball_speed_mph ? `PIN HIT • ~${a.est_ball_speed_mph} mph` : "PIN HIT!") : "No crash detected";
+
+    const bInfo = t.ball || {};
+    const bTxt = bInfo.tracked ? `Board ${Math.round(bInfo.arrow_board)}` : "Tracking...";
+    const bSt = bInfo.tracked ? (Math.abs(bInfo.arrow_board - 15) <= 3.5 ? "GREEN" : "YELLOW") : "YELLOW";
+    const bSub = bInfo.tracked ? `${bInfo.arrow_label.split(" — ")[1] || bInfo.arrow_label} → Entry bd ${Math.round(bInfo.entry_board)}` : "Needs clear post-release view";
+
+    const thinkArr = (t.cue && t.cue.thinking) ? t.cue.thinking : [];
+    const icMap = { ok: "✓", warn: "!", bad: "✗", decision: "→" };
+    const thinkHtml = thinkArr.length ? `
+      <div class="think-box">
+        <div class="think-head">
+          <span>AI Coach Reasoning (Step-by-Step)</span>
+          <span style="color:var(--muted); font-weight:600;">${c.video_resolution || ""} • ${c.elapsed_s}s</span>
+        </div>
+        <ul class="think-list">
+          ${thinkArr.map(s => `
+            <li class="think-item">
+              <span class="think-ic ${s.status}">${icMap[s.status] || "•"}</span>
+              <div><span class="think-step">${s.step}:</span>${s.text}</div>
+            </li>
+          `).join("")}
+        </ul>
+        <div class="chips-row">
+          ${(t.cue.what_worked || []).map(w => `<span class="chip-good">✓ ${w}</span>`).join("")}
+          ${(t.cue.what_to_fix || []).map(f => `<span class="chip-fix">Fix: ${f}</span>`).join("")}
+        </div>
+        ${(t.cue.phases && t.cue.phases.length) ? `
+          <div class="phase-strip">
+            ${t.cue.phases.map(ph => `
+              <div class="pcell">
+                <div class="pcell-n">${ph.phase.replace("BACKSWING PEAK","BACKSWING").replace("FOLLOW-THROUGH","FOLLOW")}</div>
+                <div class="pcell-v">${ph.elbow_deg}° • ${ph.tilt_deg > 0 ? "+" : ""}${ph.tilt_deg}°</div>
+                <div style="font-size:10.5px; color:var(--muted);">drift ${ph.plane_sw > 0 ? "+" : ""}${ph.plane_sw}</div>
+              </div>
+            `).join("")}
+          </div>` : ""}
+      </div>` : "";
+
+    const tabs = c.throws.length > 1 ? `
+      <div class="tabs">
+        ${c.throws.map((x, idx) => `<button class="btn ${idx === TI ? "active" : ""}" onclick="TI=${idx};drawMain()">Throw #${x.throw_num}</button>`).join("")}
+      </div>` : "";
+
+    el.innerHTML = `
+      ${tabs}
+      <div class="cue ${t.cue.level === "warn" ? "warn" : ""}">
+        <div class="cue-top">
+          <div>
+            <div class="cue-label">
+              ${t.cue.shot_type ? `<span style="color:${t.cue.shot_type.mode.startsWith('DRILL') ? '#60A5FA' : '#22C55E'}; margin-right:8px;">● ${t.cue.shot_type.label}</span>` : ""}
+              NEXT THROW FIX • DONE IN ${c.elapsed_s}s
+            </div>
+            <div class="cue-title">${t.cue.headline}</div>
+            <div class="cue-desc">${t.cue.detail}</div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn" style="border-color:#22C55E; color:#86EFAC;" onclick="openIn3DTab('${t.files.pose3d || ""}')">🧊 View in 3D vs Ghost</button>
+            <button class="btn" id="copyBtn" onclick="copyAsk('${c.clip_id}', ${t.throw_num})">Copy AI Prompt</button>
+          </div>
+        </div>
+        <div class="pills">
+          <div class="pill"><span class="pill-k">${dipLbl}</span><span class="pill-v ${dipSt}">${dip.toFixed(1)}°</span><span class="pill-s">${(g.shoulder_level && g.shoulder_level.note) ? g.shoulder_level.note.slice(0, 28) : "At release"}</span></div>
+          <div class="pill"><span class="pill-k">Swing Path</span><span class="pill-v ${pathSt}">${pathTxt}</span><span class="pill-s">Peak: ${m.swing_plane_worst_signed_sw > 0 ? "+" : ""}${m.swing_plane_worst_signed_sw} sw</span></div>
+          <div class="pill"><span class="pill-k">${elLbl}</span><span class="pill-v ${elSt}">${elDeg.toFixed(0)}°</span><span class="pill-s">Min: ${m.elbow_angle_min_deg.toFixed(0)}°</span></div>
+          <div class="pill"><span class="pill-k">Arrow Crossed</span><span class="pill-v ${bSt}">${bTxt}</span><span class="pill-s">${bSub}</span></div>
+          <div class="pill"><span class="pill-k">Release Audio</span><span class="pill-v ${sndSt}" style="font-size:15px;">${sndRaw}</span><span class="pill-s">${pinSub}</span></div>
+        </div>
+        ${thinkHtml}
+      </div>
+
+      <div class="grid">
+        <div class="box">
+          <div class="box-head">
+            <div class="btn-row">
+              <button class="btn ${REPLAY_MODE === "2d" ? "active" : ""}" onclick="REPLAY_MODE='2d';drawMain()">🎬 2D Replay</button>
+              <button class="btn ${REPLAY_MODE === "3d" ? "active" : ""}" onclick="REPLAY_MODE='3d';drawMain()">🧊 3D vs Ghost</button>
+            </div>
+            ${REPLAY_MODE === "2d" ? `
+              <div class="btn-row">
+                ${[0.25, 0.5, 1.0].map(sp => `<button class="btn ${SPEED === sp ? "active" : ""}" onclick="setSp(${sp})">${sp}x</button>`).join("")}
+              </div>` : `<button class="btn" onclick="openIn3DTab('${t.files.pose3d || ""}')">↗ Fullscreen 3D</button>`}
+          </div>
+          ${REPLAY_MODE === "2d"
+            ? `<video id="vid" src="${t.files.replay}" controls autoplay loop muted playsinline></video>`
+            : `<iframe class="inline-3d" src="${sim3dUrl(t.files.pose3d || "")}"></iframe>`}
+        </div>
+
+        <div class="box">
+          ${(t.pins && t.pins.counted) ? `
+            <div class="pin-banner">
+              <div class="pin-banner-top">
+                <span>🎳 Pin Counter: <span class="${t.pins.pins_after === 0 ? "GREEN" : "YELLOW"}">${t.pins.result_label}</span></span>
+                <span style="font-size:11.5px; color:var(--muted);">Leave: ${t.pins.leave_side}</span>
+              </div>
+              ${t.files.pindeck ? `<img class="zoom-img" src="${t.files.pindeck}" onclick="zoom(this.src)" />` : ""}
+              <div class="pin-tip">💡 ${t.pins.spare_tip}</div>
+            </div>` : ""}
+
+          <div class="box-head">
+            <h3>Hand Release Zoom (±100ms)</h3>
+            <span style="font-size:12px; color:var(--muted);">Click to enlarge</span>
+          </div>
+          <img class="zoom-img" src="${t.files.hand_zoom}" onclick="zoom(this.src)" />
+
+          <details style="margin:6px 0 0; padding:10px 12px;">
+            <summary>Show 6-Phase Breakdown Sheet ▾</summary>
+            <img class="zoom-img" style="margin-top:10px;" src="${t.files.contact_sheet}" onclick="zoom(this.src)" />
+          </details>
+        </div>
+      </div>
+    `;
+    const v = document.getElementById("vid");
+    if (v) { v.playbackRate = SPEED; v.onloadedmetadata = () => { v.playbackRate = SPEED; }; }
+  }
+
+  function drawHist() {
+    const all = [];
+    HISTORY.forEach((c, ci) => (c.throws || []).forEach((t, ti) => all.push({ c, ci, t, ti })));
+    document.getElementById("histSummary").textContent = `Session Throws (${all.length})`;
+    document.getElementById("hist").innerHTML = all.map(x => {
+      const dip = Math.abs(x.t.metrics.shoulder_tilt_release_deg).toFixed(1);
+      const col = dip <= 14 ? "GREEN" : (dip <= 20 ? "YELLOW" : "RED");
+      return `
+        <div class="hcard ${x.ci === CI && x.ti === TI ? "active" : ""}" onclick="CI=${x.ci};TI=${x.ti};draw()">
+          <div class="hcard-t">${x.c.analyzed_at} • Throw #${x.t.throw_num}</div>
+          <div class="hcard-v ${col}">${dip}° dip • ${x.t.metrics.elbow_angle_mean_deg.toFixed(0)}°</div>
+        </div>`;
+    }).join("");
+  }
+
+  function openIn3DTab(poseUrl) {
+    document.getElementById("simFullFrame").src = sim3dUrl(poseUrl);
+    switchPage("3d");
+  }
+  function setSp(sp) { SPEED = sp; const v = document.getElementById("vid"); if (v) v.playbackRate = sp; drawMain(); }
+  function zoom(src) { document.getElementById("lbImg").src = src; document.getElementById("lb").classList.add("open"); }
+  function copyAsk(cid, tn) {
+    navigator.clipboard.writeText(`Analyze output/live_sessions/${cid} throw ${tn} (${BOWLER_STYLE}, ${BOWLER_HAND}-handed) and give me 1 focused fix!`);
+    const b = document.getElementById("copyBtn");
+    if (b) { b.textContent = "✓ Copied!"; setTimeout(() => b.textContent = "Copy AI Prompt", 2500); }
+  }
+  async function uploadFile(f) {
+    if (!f) return;
+    const fd = new FormData(); fd.append("file", f);
+    await fetch(`/api/upload?style=${encodeURIComponent(BOWLER_STYLE)}&hand=${encodeURIComponent(BOWLER_HAND)}`, { method: "POST", body: fd });
+  }
+
+  const dz = document.getElementById("drop");
+  dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("dragover"); };
+  dz.ondragleave = () => dz.classList.remove("dragover");
+  dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("dragover"); if (e.dataTransfer.files[0]) uploadFile(e.dataTransfer.files[0]); };
+
+  const LIVE_CHAT_HIST = [];
+  function toggleChat() { document.getElementById("chatDrawer").classList.toggle("open"); }
+  async function sendLiveChat(e) {
+    e.preventDefault();
+    const inp = document.getElementById("chatInput");
+    const msg = inp.value.trim(); if (!msg) return;
+    inp.value = "";
+    const box = document.getElementById("chatMsgs");
+    const add = (r, txt) => { const d = document.createElement("div"); d.className = "cmsg " + r; d.textContent = txt; box.appendChild(d); box.scrollTop = box.scrollHeight; return d; };
+    add("user", msg); LIVE_CHAT_HIST.push({ role: "user", text: msg });
+    const thEl = add("ai", "Looking at your throw...");
+    document.getElementById("chatSend").disabled = true;
+
+    const c = HISTORY[CI], t = c && c.throws ? c.throws[Math.min(TI, c.throws.length - 1)] : null;
+    const attach = t ? [t.files.hand_zoom, t.files.pindeck, t.files.contact_sheet].filter(Boolean) : [];
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: msg,
+          model: document.getElementById("chatModel").value,
+          context: t ? { filename: c.filename, throw_num: t.throw_num, metrics: t.metrics, ball: t.ball, pins: t.pins, audio: t.audio, cue: t.cue.headline } : { page: "Live Alley App (no throw loaded yet)" },
+          attach_files: attach,
+          history: LIVE_CHAT_HIST.slice(-6),
+        }),
+      });
+      const data = await res.json();
+      const rawReply = data.reply || "No reply.";
+      // Forward any 3D simulator tags ([CAM:...], [JUMP:...], [MODE:...], [SPLIT:...]) to embedded 3D iframe!
+      const cleanReply = rawReply.replace(/\[(CAM|JUMP|MODE|SPLIT):([^\]]+)\]/gi, (_, k, v) => {
+        const f1 = document.getElementById("simFullFrame");
+        const f2 = document.querySelector(".inline-3d");
+        [f1, f2].forEach(f => { try { f && f.contentWindow && f.contentWindow.postMessage({ type: "3d_cmd", key: k.toUpperCase(), val: v.trim().toLowerCase() }, "*"); } catch {} });
+        return "";
+      }).trim();
+      thEl.textContent = cleanReply || rawReply;
+      LIVE_CHAT_HIST.push({ role: "assistant", text: thEl.textContent });
+    } catch (err) {
+      thEl.textContent = "Error: " + err;
+    } finally {
+      document.getElementById("chatSend").disabled = false;
+    }
+  }
+
+  boot();
+</script>
+</body>
+</html>
