@@ -28,31 +28,41 @@
 
     .hud {
       position: fixed; pointer-events: none; z-index: 10;
-      inset: 14px; display: flex; flex-direction: column; justify-content: space-between;
+      inset: 10px; display: flex; flex-direction: column; justify-content: space-between;
     }
+    .hud.minimal .row-top, .hud.minimal .bottom-card { opacity: 0; pointer-events: none; }
+    .hud-toggle {
+      position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 25;
+      pointer-events: auto;
+      background: rgba(15, 20, 30, 0.85); color: #94A3B8; border: 1px solid var(--border);
+      font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px; cursor: pointer;
+    }
+    .hud-toggle:hover { color: #FFF; border-color: var(--cyan); }
     .row-top {
-      display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: nowrap;
+      transition: opacity 0.15s ease;
     }
     .card {
       pointer-events: auto;
-      background: var(--panel);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
+      background: rgba(15, 20, 30, 0.82);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 12px 15px;
+      border-radius: 12px;
+      padding: 9px 11px;
+      max-width: 340px;
     }
-    .title { font-size: 16px; font-weight: 800; letter-spacing: -0.015em; margin-bottom: 8px; }
+    .title { font-size: 14px; font-weight: 800; letter-spacing: -0.015em; margin-bottom: 6px; }
     .title span { color: var(--green); }
 
-    .mode-row { display: flex; gap: 7px; margin-bottom: 9px; flex-wrap: wrap; }
+    .mode-row { display: flex; gap: 5px; margin-bottom: 6px; flex-wrap: wrap; }
     .btn {
       pointer-events: auto;
       border: 1px solid #334155;
-      background: rgba(26, 34, 49, 0.92);
+      background: rgba(26, 34, 49, 0.90);
       color: #CBD5E1;
-      font-size: 12.5px; font-weight: 700;
-      padding: 7px 11px; border-radius: 9px;
+      font-size: 11.5px; font-weight: 700;
+      padding: 5px 8px; border-radius: 8px;
       cursor: pointer; transition: all 0.14s ease;
     }
     .btn:hover { background: #263248; color: #FFF; }
@@ -60,50 +70,51 @@
     .btn.bad-active { background: rgba(239, 68, 68, 0.22); border-color: var(--red); color: #FCA5A5; }
     .btn.real-active { background: rgba(249, 115, 22, 0.22); border-color: var(--orange); color: #FDBA74; }
     .btn.cam-active { background: rgba(34, 211, 238, 0.18); border-color: var(--cyan); color: var(--cyan); }
-    .btn.sm { padding: 5px 9px; font-size: 12px; }
+    .btn.sm { padding: 4px 7px; font-size: 11px; }
 
     select.throw-picker {
       width: 100%;
-      margin-bottom: 9px;
+      margin-bottom: 6px;
       background: #0D1320;
       color: #FDBA74;
       border: 1.5px solid #F97316;
-      border-radius: 9px;
-      padding: 7px 10px;
-      font-size: 12.5px;
+      border-radius: 8px;
+      padding: 5px 8px;
+      font-size: 11.5px;
       font-weight: 700;
       cursor: pointer;
     }
     select.throw-picker.hidden { display: none; }
 
     .metrics {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; min-width: 345px;
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; min-width: 0;
     }
     .m {
-      background: rgba(9, 13, 20, 0.75); border: 1px solid #232E42;
-      border-radius: 9px; padding: 7px 9px;
+      background: rgba(9, 13, 20, 0.72); border: 1px solid #232E42;
+      border-radius: 8px; padding: 5px 7px;
     }
-    .mk { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; }
-    .mv { font-size: 14.5px; font-weight: 800; font-family: ui-monospace, Menlo, monospace; margin-top: 2px; }
+    .mk { font-size: 9px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; font-weight: 700; }
+    .mv { font-size: 12.5px; font-weight: 800; font-family: ui-monospace, Menlo, monospace; margin-top: 1px; }
     .c-ok { color: var(--green); }
     .c-bad { color: var(--red); }
     .c-cyan { color: var(--cyan); }
     .c-org { color: var(--orange); }
 
-    .cam-card { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
-    .btn-group { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-    .hint { font-size: 11.5px; color: var(--muted); }
+    .cam-card { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; max-width: 390px; }
+    .btn-group { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+    .hint { font-size: 10.5px; color: var(--muted); }
 
     .bottom-card {
       pointer-events: auto;
-      background: var(--panel);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
+      background: rgba(15, 20, 30, 0.84);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
       border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 13px 16px;
-      display: flex; flex-direction: column; gap: 10px;
-      max-width: 1000px; width: 100%; margin: 0 auto;
+      border-radius: 13px;
+      padding: 9px 13px;
+      display: flex; flex-direction: column; gap: 7px;
+      max-width: 920px; width: 100%; margin: 0 auto;
+      transition: opacity 0.15s ease;
     }
     .coach-line {
       display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
@@ -174,8 +185,9 @@
 </head>
 <body>
   <div id="canvasWrap"></div>
+  <button class="hud-toggle" id="hudToggleBtn" onclick="toggleHud()" title="Shortcut: H">👁 Hide Controls</button>
 
-  <div class="hud">
+  <div class="hud" id="hudRoot">
     <div class="row-top">
       <div class="card">
         <div class="title">3D Bowling Form Simulator <span>• Real Throw vs. Ideal Ghost</span></div>
@@ -184,7 +196,7 @@
           <button class="btn" id="btnGood" onclick="setMode('good')">✅ Ideal Ghost</button>
           <button class="btn" id="btnBad" onclick="setMode('bad')">❌ Mistake Demo</button>
         </div>
-        <div class="mode-row" style="margin-top:6px;">
+        <div class="mode-row" id="styleRow" style="margin-top:4px;">
           <button class="btn sm ok-active" id="st-1h_straight" onclick="setStyle('1h_straight')">1H Straight</button>
           <button class="btn sm" id="st-1h_hook" onclick="setStyle('1h_hook')">1H Hook (Spin)</button>
           <button class="btn sm" id="st-2h" onclick="setStyle('2h')">2-Handed</button>
@@ -1283,8 +1295,18 @@
       rebuildArcs();
     };
 
+    window.toggleHud = () => {
+      const h = document.getElementById("hudRoot");
+      const b = document.getElementById("hudToggleBtn");
+      if (!h) return;
+      const hidden = h.classList.toggle("minimal");
+      if (b) b.textContent = hidden ? "👁 Show Controls" : "👁 Hide Controls";
+    };
+
     window.addEventListener("keydown", (e) => {
-      if (e.code === "Space" && document.activeElement?.tagName !== "INPUT") { e.preventDefault(); togglePlay(); }
+      if (document.activeElement?.tagName === "INPUT") return;
+      if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+      if (e.key === "h" || e.key === "H") { toggleHud(); }
     });
 
     // =========================================================================
@@ -1406,13 +1428,14 @@
     if (qp.get("style")) setStyle(qp.get("style"));
     if (qp.get("hand")) setHand(qp.get("hand"));
     if (qp.get("spare")) renderSpareSightline(qp.get("spare"));
-    // Compact embed mode when shown inline inside the main app (hides duplicate chat button!)
+    // Compact embed mode when shown inline inside the main app (hides duplicate chat & style controls!)
     if (qp.get("embed") === "1") {
       document.querySelector(".chat-fab")?.remove();
       document.getElementById("chatDrawer")?.remove();
       document.querySelector(".title")?.remove();
       document.querySelector(".hint")?.remove();
       document.querySelector(".phases-row")?.remove();
+      document.getElementById("styleRow")?.remove();
     }
     setCam(qp.get("cam") || "behind");
     if (qp.get("mode")) setMode(qp.get("mode"));
