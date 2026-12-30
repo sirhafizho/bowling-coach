@@ -74,6 +74,17 @@ def _safe_media_path(clip_id: str, filename: str) -> Path:
 
 
 app = FastAPI(title="Bowling Coach AI")
+
+
+@app.middleware("http")
+async def _no_cache_html(request, call_next):
+    resp = await call_next(request)
+    ct = resp.headers.get("content-type", "")
+    if "text/html" in ct or request.url.path.startswith("/3d/"):
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return resp
+
+
 _sim_dir = ROOT / "3d-sim"
 if _sim_dir.exists():
     app.mount("/3d", StaticFiles(directory=str(_sim_dir), html=True), name="sim3d")

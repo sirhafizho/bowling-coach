@@ -519,7 +519,7 @@
   }
 
   function sim3dUrl(poseUrl, sparePins = "") {
-    let u = `/3d/?embed=1&style=${encodeURIComponent(BOWLER_STYLE)}&hand=${encodeURIComponent(BOWLER_HAND)}`;
+    let u = `/3d/?embed=1&style=${encodeURIComponent(BOWLER_STYLE)}&hand=${encodeURIComponent(BOWLER_HAND)}&v=${Date.now()}`;
     if (poseUrl) u += "&real=" + encodeURIComponent(poseUrl);
     if (sparePins) u += "&spare=" + encodeURIComponent(sparePins);
     return u;
