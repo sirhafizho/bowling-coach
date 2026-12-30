@@ -16,8 +16,10 @@ from PIL import Image, ImageDraw, ImageFont
 from pose_engine import (
     BOWLING_ARM_EDGES,
     FramePose,
+    L_ELBOW,
     L_HIP,
     L_SHOULDER,
+    L_WRIST,
     NOSE,
     R_ELBOW,
     R_HIP,
@@ -63,12 +65,18 @@ def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageF
             "/System/Library/Fonts/SFNS.ttf",
             "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
             "/System/Library/Fonts/Helvetica.ttc",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
         ]
         if bold
         else [
             "/System/Library/Fonts/SFNS.ttf",
             "/System/Library/Fonts/Supplemental/Arial.ttf",
             "/System/Library/Fonts/Helvetica.ttc",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "C:/Windows/Fonts/arial.ttf",
         ]
     )
     for p in candidates:
@@ -121,8 +129,20 @@ def render_annotated_frame(
     segment: ThrowSegment,
     phase_override: Optional[str] = None,
     draw_hud: bool = True,
+    hand: str = "right",
+    style: str = "1h_straight",
 ) -> np.ndarray:
-    """Render skeleton, anti-gutter swing corridor, glowing wrist trail, and telemetry HUD."""
+    """Render skeleton, style-aware swing corridor, glowing wrist trail, and telemetry HUD."""
+    from styles import get_profile, normalize_hand
+    is_left = normalize_hand(hand) == "left"
+    prof = get_profile(style)
+    t_sh_id = L_SHOULDER if is_left else R_SHOULDER
+    t_el_id = L_ELBOW if is_left else R_ELBOW
+    t_wr_id = L_WRIST if is_left else R_WRIST
+    o_sh_id = R_SHOULDER if is_left else L_SHOULDER
+    o_el_id = R_ELBOW if is_left else L_ELBOW
+    o_wr_id = R_WRIST if is_left else L_WRIST
+
     out = frame_bgr.copy()
     h, w = out.shape[:2]
     ui_scale = max(0.65, min(1.35, min(w, h) / 720.0))
@@ -132,14 +152,14 @@ def render_annotated_frame(
         sw = max(pose.shoulder_width_px, 20.0)
         rs = lm[R_SHOULDER]
         ls = lm[L_SHOULDER]
-        re = lm[R_ELBOW]
-        rw = lm[R_WRIST]
+        t_sh = lm[t_sh_id]
+        t_wr = lm[t_wr_id]
 
-        # 1. Anti-gutter swing-plane corridor (±0.24 shoulder widths around right shoulder plumb line)
-        corridor_half = int(round(0.24 * sw))
-        rx = int(round(rs[0]))
-        y_top = max(0, int(round(rs[1] - 0.8 * sw)))
-        y_bot = min(h - 1, int(round(rs[1] + 3.2 * sw)))
+        # 1. Style-aware swing-plane corridor around throwing shoulder plumb line
+        corridor_half = int(round(prof.plane_green * sw))
+        rx = int(round(t_sh[0]))
+        y_top = max(0, int(round(t_sh[1] - 0.8 * sw)))
+        y_bot = min(h - 1, int(round(t_sh[1] + 3.2 * sw)))
 
         overlay = out.copy()
         cv2.rectangle(
@@ -164,17 +184,12 @@ def render_annotated_frame(
             6,
         )
 
-        # 2. Glowing wrist swing trail (color-coded by deviation from anti-gutter corridor)
+        # 2. Glowing wrist swing trail (color-coded by style thresholds!)
         if len(trail_pts) >= 2:
             for k in range(1, len(trail_pts)):
                 x0, y0, _ = trail_pts[k - 1]
                 x1, y1, dev1 = trail_pts[k]
-                if dev1 <= 0.24:
-                    col = BGR_EMERALD
-                elif dev1 <= 0.42:
-                    col = BGR_AMBER
-                else:
-                    col = BGR_CORAL
+                col = BGR_EMERALD if dev1 <= prof.plane_green else (BGR_AMBER if dev1 <= prof.plane_yellow else BGR_CORAL)
                 alpha_t = (k / len(trail_pts))
                 thick = max(2, int(round((2 + 4 * alpha_t) * ui_scale)))
                 cv2.line(out, (int(x0), int(y0)), (int(x1), int(y1)), col, thick, cv2.LINE_AA)
@@ -183,48 +198,34 @@ def render_annotated_frame(
         line_t = max(2, int(round(2.5 * ui_scale)))
         for a, b in SKELETON_EDGES:
             if a in lm and b in lm and lm[a][2] > 0.25 and lm[b][2] > 0.25:
-                cv2.line(
-                    out,
-                    (int(lm[a][0]), int(lm[a][1])),
-                    (int(lm[b][0]), int(lm[b][1])),
-                    BGR_SLATE,
-                    line_t,
-                    cv2.LINE_AA,
-                )
+                cv2.line(out, (int(lm[a][0]), int(lm[a][1])), (int(lm[b][0]), int(lm[b][1])), BGR_SLATE, line_t, cv2.LINE_AA)
 
-        # Highlight right bowling arm in vibrant cyan
         arm_t = max(3, int(round(4.5 * ui_scale)))
-        for a, b in BOWLING_ARM_EDGES:
+        if prof.uses_two_hands:
+            for a, b in ((o_sh_id, o_el_id), (o_el_id, o_wr_id)):
+                if a in lm and b in lm:
+                    cv2.line(out, (int(lm[a][0]), int(lm[a][1])), (int(lm[b][0]), int(lm[b][1])), BGR_EMERALD, max(2, arm_t - 1), cv2.LINE_AA)
+        for a, b in ((t_sh_id, t_el_id), (t_el_id, t_wr_id)):
             if a in lm and b in lm:
-                cv2.line(
-                    out,
-                    (int(lm[a][0]), int(lm[a][1])),
-                    (int(lm[b][0]), int(lm[b][1])),
-                    BGR_CYAN,
-                    arm_t,
-                    cv2.LINE_AA,
-                )
+                cv2.line(out, (int(lm[a][0]), int(lm[a][1])), (int(lm[b][0]), int(lm[b][1])), BGR_CYAN, arm_t, cv2.LINE_AA)
 
-        # Joint dots
         r_dot = max(4, int(round(5 * ui_scale)))
         for idx, (px, py, vis) in lm.items():
-            if vis < 0.25 and idx not in (R_SHOULDER, R_ELBOW, R_WRIST):
+            if vis < 0.25 and idx not in (t_sh_id, t_el_id, t_wr_id):
                 continue
-            is_arm = idx in (R_SHOULDER, R_ELBOW, R_WRIST)
+            is_arm = idx in (t_sh_id, t_el_id, t_wr_id)
             col = BGR_CYAN if is_arm else BGR_SLATE
             rad = r_dot + (2 if is_arm else 0)
             cv2.circle(out, (int(px), int(py)), rad + 2, BGR_DARK, -1, cv2.LINE_AA)
             cv2.circle(out, (int(px), int(py)), rad, col, -1, cv2.LINE_AA)
 
-        # Highlight right wrist ring colored by current plane status
         abs_dev = abs(pose.swing_plane_dev)
-        w_col = BGR_EMERALD if abs_dev <= 0.24 else (BGR_AMBER if abs_dev <= 0.42 else BGR_CORAL)
-        cv2.circle(out, (int(rw[0]), int(rw[1])), r_dot + 8, w_col, max(2, int(2.5 * ui_scale)), cv2.LINE_AA)
+        w_col = BGR_EMERALD if abs_dev <= prof.plane_green else (BGR_AMBER if abs_dev <= prof.plane_yellow else BGR_CORAL)
+        cv2.circle(out, (int(t_wr[0]), int(t_wr[1])), r_dot + 8, w_col, max(2, int(2.5 * ui_scale)), cv2.LINE_AA)
 
     if not draw_hud:
         return out
 
-    # Use Pillow for crisp anti-aliased HUD text & badges
     pil = Image.fromarray(cv2.cvtColor(out, cv2.COLOR_BGR2RGB)).convert("RGBA")
     hud = Image.new("RGBA", pil.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(hud)
@@ -233,12 +234,12 @@ def render_annotated_frame(
     font_med = _load_font(int(round(15 * ui_scale)), bold=True)
     font_small = _load_font(int(round(13 * ui_scale)), bold=False)
 
-    # Top bar
     bar_h = int(round(46 * ui_scale))
     draw.rectangle([(0, 0), (w, bar_h)], fill=(13, 17, 23, 205))
     draw.line([(0, bar_h), (w, bar_h)], fill=(48, 54, 61, 220), width=1)
     pad = int(round(14 * ui_scale))
-    draw.text((pad, int(bar_h * 0.26)), f"BOWLING COACH CV  //  THROW #{segment.throw_num}  (RH-1H)", fill=(240, 246, 252, 255), font=font_title)
+    hd_tag = "LH" if is_left else "RH"
+    draw.text((pad, int(bar_h * 0.26)), f"BOWLING COACH CV  //  THROW #{segment.throw_num}  ({hd_tag} • {prof.short_label})", fill=(240, 246, 252, 255), font=font_title)
 
     phase_txt = phase_override or _active_phase_label(pose.frame_idx, segment.phase_indices)
     pill_text = f"● {phase_txt}   {pose.timestamp_s:.2f}s"
@@ -329,8 +330,15 @@ def render_contact_sheet(
     poses: list[FramePose],
     segment: ThrowSegment,
     out_path: Path,
+    hand: str = "right",
+    style: str = "1h_straight",
 ) -> None:
     """Create a sleek 2x3 key-frame contact sheet + biomechanics scorecard."""
+    from styles import get_profile, normalize_hand
+    is_left = normalize_hand(hand) == "left"
+    prof = get_profile(style)
+    t_wr_id = L_WRIST if is_left else R_WRIST
+
     panel_w, panel_h = 560, 420
     cols, rows = 3, 2
     gap = 18
@@ -353,7 +361,7 @@ def render_contact_sheet(
     draw.text((margin, 20), f"BOWLING BIOMECHANICS ANALYSIS  —  THROW #{segment.throw_num}", fill=RGB_TEXT, font=f_h1)
     draw.text(
         (margin, 54),
-        "Right-Handed One-Handed  |  Anti-Gutter Form Pipeline (MediaPipe Pose + OpenCV)  |  Goal: 90–100 Avg",
+        f"{'Left-Handed' if is_left else 'Right-Handed'}  •  {prof.name}  |  MediaPipe Pose + OpenCV",
         fill=RGB_MUTED,
         font=f_body,
     )
@@ -366,14 +374,14 @@ def render_contact_sheet(
     draw.rounded_rectangle([(sx0, 22), (sx0 + sw, 64)], radius=10, fill=RGB_CARD, outline=score_col, width=2)
     draw.text((sx0 + 16, 33), score_txt, fill=score_col, font=f_h2)
 
-    # Build cumulative wrist trail up to each phase
+    # Build cumulative throwing-wrist trail up to each phase
     trail_all: dict[int, list[tuple[float, float, float]]] = {}
     running: list[tuple[float, float, float]] = []
     for idx in range(segment.start_idx, segment.end_idx + 1):
         p = poses[idx]
-        if p.detected and R_WRIST in p.landmarks_px:
-            rw = p.landmarks_px[R_WRIST]
-            running.append((rw[0], rw[1], abs(p.swing_plane_dev)))
+        if p.detected and t_wr_id in p.landmarks_px:
+            tw = p.landmarks_px[t_wr_id]
+            running.append((tw[0], tw[1], abs(p.swing_plane_dev)))
         trail_all[idx] = list(running[-35:])
 
     # 6 panels
@@ -381,7 +389,7 @@ def render_contact_sheet(
         f_idx = segment.phase_indices[phase_name]
         p = poses[f_idx]
         raw = raw_frames[f_idx]
-        ann = render_annotated_frame(raw, p, trail_all.get(f_idx, []), segment, phase_override=phase_name, draw_hud=False)
+        ann = render_annotated_frame(raw, p, trail_all.get(f_idx, []), segment, phase_override=phase_name, draw_hud=False, hand=hand, style=style)
         cropped = _smart_crop_bowler(ann, p, panel_w, panel_h)
         panel_img = Image.fromarray(cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB))
 
@@ -561,8 +569,14 @@ def render_release_zoom_strip(
     zoom_specs: list[tuple[str, int]],
     out_path: Path,
     audio_info: Optional[dict] = None,
+    hand: str = "right",
 ) -> None:
-    """Render a 5-panel tight hand/wrist/ball micro-zoom strip around release (unobstructed for VLM)."""
+    """Render a 5-panel tight throwing-hand/wrist/ball micro-zoom strip around release (RH & LH aware!)."""
+    from styles import normalize_hand
+    is_left = normalize_hand(hand) == "left"
+    t_wr_id = L_WRIST if is_left else R_WRIST
+    t_sh_id = L_SHOULDER if is_left else R_SHOULDER
+
     panel_s = 340
     n_panels = len(zoom_specs)
     gap = 14
@@ -600,24 +614,24 @@ def render_release_zoom_strip(
         draw.rounded_rectangle([(ax0, 20), (ax0 + aw, 54)], radius=8, fill=RGB_CARD, outline=a_col, width=1)
         draw.text((ax0 + 12, 29), a_txt, fill=a_col, font=f_badge)
 
-    # Anchor zoom box around the release pose's right wrist so all 5 panels share steady framing
+    # Anchor zoom box around the release pose's throwing wrist (L_WRIST for LH, R_WRIST for RH!)
     rel_idx = segment.phase_indices["RELEASE"]
     rel_pose = poses[rel_idx]
     anchor_sw = max(rel_pose.shoulder_width_px if rel_pose.detected else 100.0, 55.0)
     anchor_cx = None
     anchor_cy = None
-    if rel_pose.detected and R_WRIST in rel_pose.landmarks_px:
-        anchor_cx = rel_pose.landmarks_px[R_WRIST][0]
-        anchor_cy = rel_pose.landmarks_px[R_WRIST][1] + 0.15 * anchor_sw
+    if rel_pose.detected and t_wr_id in rel_pose.landmarks_px:
+        anchor_cx = rel_pose.landmarks_px[t_wr_id][0]
+        anchor_cy = rel_pose.landmarks_px[t_wr_id][1] + 0.15 * anchor_sw
 
     for i, (lbl, f_idx) in enumerate(zoom_specs):
         frame = raw_frames[f_idx].copy()
         p = poses[f_idx]
         fh, fw = frame.shape[:2]
 
-        # Center on current wrist if detected, gently stabilized toward anchor
-        if p.detected and R_WRIST in p.landmarks_px:
-            wx, wy, _ = p.landmarks_px[R_WRIST]
+        # Center on current throwing wrist if detected, gently stabilized toward anchor
+        if p.detected and t_wr_id in p.landmarks_px:
+            wx, wy, _ = p.landmarks_px[t_wr_id]
             sw = max(p.shoulder_width_px, 55.0)
             cx = 0.7 * wx + 0.3 * (anchor_cx if anchor_cx is not None else wx)
             cy = 0.7 * (wy + 0.15 * sw) + 0.3 * (anchor_cy if anchor_cy is not None else (wy + 0.15 * sw))
@@ -631,17 +645,16 @@ def render_release_zoom_strip(
         y0 = int(np.clip(round(cy - box / 2), 0, max(0, fh - box)))
         crop = frame[y0 : y0 + box, x0 : x0 + box].copy()
 
-        # Minimal unobtrusive guides inside the crop
         scale_c = panel_s / max(crop.shape[1], 1)
         crop = cv2.resize(crop, (panel_s, panel_s), interpolation=cv2.INTER_CUBIC)
-        if p.detected and R_SHOULDER in p.landmarks_px and R_WRIST in p.landmarks_px:
-            rs_x = int(round((p.landmarks_px[R_SHOULDER][0] - x0) * scale_c))
-            if 0 <= rs_x < panel_s:
-                _draw_dashed_line(crop, (rs_x, 0), (rs_x, panel_s - 1), BGR_EMERALD, 1, 8, 6)
-            rw_x = int(round((p.landmarks_px[R_WRIST][0] - x0) * scale_c))
-            rw_y = int(round((p.landmarks_px[R_WRIST][1] - y0) * scale_c))
-            if 0 <= rw_x < panel_s and 0 <= rw_y < panel_s:
-                cv2.circle(crop, (rw_x, rw_y), 9, BGR_CYAN, 2, cv2.LINE_AA)
+        if p.detected and t_sh_id in p.landmarks_px and t_wr_id in p.landmarks_px:
+            ts_x = int(round((p.landmarks_px[t_sh_id][0] - x0) * scale_c))
+            if 0 <= ts_x < panel_s:
+                _draw_dashed_line(crop, (ts_x, 0), (ts_x, panel_s - 1), BGR_EMERALD, 1, 8, 6)
+            tw_x = int(round((p.landmarks_px[t_wr_id][0] - x0) * scale_c))
+            tw_y = int(round((p.landmarks_px[t_wr_id][1] - y0) * scale_c))
+            if 0 <= tw_x < panel_s and 0 <= tw_y < panel_s:
+                cv2.circle(crop, (tw_x, tw_y), 9, BGR_CYAN, 2, cv2.LINE_AA)
 
         panel_img = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
         px0 = margin + i * (panel_s + gap)

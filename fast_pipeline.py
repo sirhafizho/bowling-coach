@@ -11,6 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
+from urllib.parse import quote
+
 import cv2
 import mediapipe as mp
 import numpy as np
@@ -19,7 +21,8 @@ from mediapipe.tasks.python import vision
 
 from audio_engine import analyze_throw_audio
 from ball_tracker import draw_ball_trajectory_overlay, track_ball_trajectory
-from extract_3d_pose import extract_3d_throw
+from coaching_analytics import analyze_timing_and_balance
+from extract_3d_pose import JOINT_KEYS, build_3d_payload_from_samples
 from pin_counter import analyze_pin_fall
 from pose_engine import (
     BOWLING_ARM_EDGES,
@@ -39,7 +42,9 @@ from pose_engine import (
     R_WRIST,
     SKELETON_EDGES,
     _angle_deg,
+    _angle_deg_3d,
 )
+from release_hand import analyze_release_hand_cup
 from segmenter import PHASE_NAMES, ThrowSegment, segment_throws
 from setup_models import ensure_model
 from styles import get_profile, normalize_hand, normalize_style
@@ -261,13 +266,14 @@ def _fast_prescan_throws(video_path: Path, meta: dict, model_path: Path) -> list
         min_sw_val = min(x[1] for x in grp)
         peak_t = next(x[0] for x in grp if x[1] <= min_sw_val * 1.15)
         s0 = max(0.0, peak_t - 4.0)
-        e0 = min(dur, peak_t + 2.6)
+        # Extended to +3.8s so slower 9-11 mph house balls reach the pins for ball tracking & pin counting!
+        e0 = min(dur, peak_t + 3.8)
         if e0 - s0 >= 2.2:
             windows.append((round(s0, 2), round(e0, 2), round(peak_t, 2)))
 
     if not windows:
         peak_t = min(hits, key=lambda x: x[1])[0]
-        windows.append((max(0.0, round(peak_t - 4.0, 2)), min(dur, round(peak_t + 2.6, 2)), round(peak_t, 2)))
+        windows.append((max(0.0, round(peak_t - 4.0, 2)), min(dur, round(peak_t + 3.8, 2)), round(peak_t, 2)))
     return windows
 
 
@@ -343,10 +349,14 @@ def _track_frames_fast(
     fps: float,
     model_path: Path,
     hand: str = "right",
-) -> list[FramePose]:
-    """Run MediaPipe Lite VIDEO mode on 384px downsampled frames (~150+ fps on Apple Silicon!)."""
+) -> tuple[list[FramePose], dict]:
+    """
+    Single-pass MediaPipe Lite tracking on RAW frames:
+      - Computes true 3D world-landmark elbow angle (zero behind-the-bowler perspective foreshortening!)
+      - Captures clean raw 3D world samples directly (no double inference on annotated replay video!).
+    """
     if not frames:
-        return []
+        return [], {"raw_3d": [], "hip_x_2d": [], "sw_2d": [], "times": []}
     is_left = normalize_hand(hand) == "left"
     h, w = frames[0].shape[:2]
     inf_scale = min(1.0, 384.0 / max(w, h))
@@ -363,9 +373,13 @@ def _track_frames_fast(
     )
 
     poses: list[FramePose] = []
+    world_samples: dict = {"raw_3d": [], "hip_x_2d": [], "sw_2d": [], "times": []}
     prev_hip: Optional[tuple[float, float]] = None
     prev_wrist: Optional[tuple[float, float]] = None
     prev_t = 0.0
+    t_sh_id = L_SHOULDER if is_left else R_SHOULDER
+    t_el_id = L_ELBOW if is_left else R_ELBOW
+    t_wr_id = L_WRIST if is_left else R_WRIST
 
     with vision.PoseLandmarker.create_from_options(options) as landmarker:
         for i, fr in enumerate(frames):
@@ -375,10 +389,10 @@ def _track_frames_fast(
             ts_s = i / fps
             res = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts_ms)
 
-            # Select best center-lane bowler facing away
             primary = None
+            primary_idx = -1
             best_sc = -1e9
-            for cand in res.pose_landmarks:
+            for ci, cand in enumerate(res.pose_landmarks):
                 lh, rh_lm = cand[L_HIP], cand[R_HIP]
                 ls, rs = cand[L_SHOULDER], cand[R_SHOULDER]
                 cx = 0.5 * (lh.x + rh_lm.x) * w
@@ -394,10 +408,15 @@ def _track_frames_fast(
                 if sc > best_sc:
                     best_sc = sc
                     primary = cand
+                    primary_idx = ci
 
             if primary is None:
                 poses.append(FramePose(frame_idx=i, timestamp_s=ts_s, detected=False, landmarks_px={}))
                 continue
+
+            primary_w = None
+            if res.pose_world_landmarks and 0 <= primary_idx < len(res.pose_world_landmarks):
+                primary_w = res.pose_world_landmarks[primary_idx]
 
             lm_px = {}
             for idx_k in (
@@ -410,20 +429,54 @@ def _track_frames_fast(
             ls, rs = lm_px[L_SHOULDER], lm_px[R_SHOULDER]
             t_sh = ls if is_left else rs
             o_sh = rs if is_left else ls
-            t_el = lm_px[L_ELBOW] if is_left else lm_px[R_ELBOW]
-            t_wr = lm_px[L_WRIST] if is_left else lm_px[R_WRIST]
-            o_wr = lm_px[R_WRIST] if is_left else lm_px[L_WRIST]
+            t_el = lm_px[t_el_id]
+            t_wr = lm_px[t_wr_id]
+            o_wr = lm_px[R_WRIST if is_left else L_WRIST]
             lh, rh_lm, nose = lm_px[L_HIP], lm_px[R_HIP], lm_px[NOSE]
             sw = max(math.hypot(rs[0] - ls[0], rs[1] - ls[1]), 15.0)
             facing_away = rs[0] >= ls[0]
             facing_sign = 1.0 if facing_away else -1.0
             hand_sign = -1.0 if is_left else 1.0
             swing_dev = ((t_wr[0] - t_sh[0]) / sw) * facing_sign * hand_sign
-            elbow_deg = _angle_deg((t_sh[0], t_sh[1]), (t_el[0], t_el[1]), (t_wr[0], t_wr[1]))
+
+            # True 3D elbow angle from MediaPipe pose_world_landmarks (immune to 2D back-view foreshortening!)
+            if primary_w is not None:
+                ws, we, ww = primary_w[t_sh_id], primary_w[t_el_id], primary_w[t_wr_id]
+                elbow_deg = _angle_deg_3d((ws.x, ws.y, ws.z), (we.x, we.y, we.z), (ww.x, ww.y, ww.z))
+            else:
+                elbow_deg = _angle_deg((t_sh[0], t_sh[1]), (t_el[0], t_el[1]), (t_wr[0], t_wr[1]))
+
             shoulder_tilt = math.degrees(math.atan2(t_sh[1] - o_sh[1], abs(rs[0] - ls[0]) + 1e-6))
             wrist_rel_y = (t_sh[1] - t_wr[1]) / sw
             off_hand_dist = math.hypot(t_wr[0] - o_wr[0], t_wr[1] - o_wr[1]) / sw
             hip_cx, hip_cy = 0.5 * (lh[0] + rh_lm[0]), 0.5 * (lh[1] + rh_lm[1])
+
+            # Collect clean raw 3D pose samples directly during first pass (supports deep 2H crouch!)
+            if primary_w is not None and facing_away:
+                ls2, rs2 = primary[L_SHOULDER], primary[R_SHOULDER]
+                lh2, rh2 = primary[L_HIP], primary[R_HIP]
+                nose2 = primary[NOSE]
+                lank2, rank2 = primary[L_ANKLE], primary[R_ANKLE]
+                sw_n = math.hypot(rs2.x - ls2.x, rs2.y - ls2.y)
+                pts3 = [[float(primary_w[j_idx].x), float(-primary_w[j_idx].y), float(-primary_w[j_idx].z)] for _, j_idx in JOINT_KEYS]
+                nose3_y = pts3[0][1]
+                sh3_y = 0.5 * (pts3[1][1] + pts3[2][1])
+                hip3_y = 0.5 * (pts3[7][1] + pts3[8][1])
+                ank3_y = min(pts3[11][1], pts3[12][1])
+                in_frame = (
+                    0.03 <= nose2.y <= 0.88
+                    and 0.04 <= ls2.y <= 0.92
+                    and 0.04 <= rs2.y <= 0.92
+                    and 0.10 <= lh2.y <= 0.96
+                    and 0.10 <= rh2.y <= 0.96
+                    and min(lank2.y, rank2.y) <= 0.99
+                )
+                upright = (nose3_y > hip3_y + 0.15) and (sh3_y > hip3_y + 0.08) and (hip3_y > ank3_y + 0.30)
+                if in_frame and upright and 0.05 <= sw_n <= 0.42:
+                    world_samples["raw_3d"].append(pts3)
+                    world_samples["hip_x_2d"].append(0.5 * (lh2.x + rh2.x))
+                    world_samples["sw_2d"].append(sw_n)
+                    world_samples["times"].append(ts_s)
 
             w_spd = 0.0
             if prev_wrist is not None and (ts_s - prev_t) > 1e-4:
@@ -452,7 +505,7 @@ def _track_frames_fast(
                     off_hand_dist_sw=off_hand_dist,
                 )
             )
-    return poses
+    return poses, world_samples
 
 
 def _draw_fast_cv_overlay(
@@ -729,19 +782,14 @@ def _build_coaching_cue(
             thinking.append({"status": "ok", "step": "Lane Audio", "text": f"Smooth quiet roll off your hand ({thud_ratio}x baseline). {pin_str}"})
             what_worked.append("Quiet smooth roll")
 
-    # 7. Priority #1 Headline Decision
-    if thud == "LOUD_DROP_OR_LOFT":
-        headline = "Stay lower & lay the ball down smoothly"
-        detail = f"Audio caught a loud drop/thud onto the lane. Bend your {slide_word} knee deeper and roll the ball smoothly past your {slide_word} ankle."
-        decision = "Priority #1 is release smoothness: eliminating the drop fixes both direction and pin carry."
-        level = "warn"
-    elif g_sp["status"] == "RED":
+    # 7. Priority #1 Headline Decision (biomechanics RED faults outrank busy-alley audio thuds!)
+    if g_sp["status"] == "RED":
         headline = f"Tighten your {arm_word}-arm swing slot"
         detail = f"Your swing drifted {plane_dir} at {worst_phase.lower()} ({worst_phase_val:+.2f} sw). Keep your {arm_word} elbow tucked closer to your hip."
         decision = f"Fixing the {plane_dir} drift at {worst_phase.lower()} is the highest-leverage accuracy gain."
         level = "warn"
     elif g_sh["status"] == "RED":
-        headline = f"Stabilize your {g_sh['label'].lower()} ({tilt:.1f}°)"
+        headline = f"Stabilize your {g_sh['label'].lower()} ({m['shoulder_tilt_release_deg']:+.1f}°)"
         detail = g_sh["note"] + ". Slow down Steps 1–3 so you arrive balanced at the foul line."
         decision = f"Bringing {g_sh['label'].lower()} into {prof.tilt_ideal_min:.0f}–{prof.tilt_ideal_max:.0f}° locks in your release window."
         level = "warn"
@@ -753,6 +801,11 @@ def _build_coaching_cue(
             else f"Relax your {arm_word} arm and let gravity drive a repeatable swing through the bottom."
         )
         decision = f"Priority #1 is {g_el['label'].lower()} consistency for {prof.short_label}."
+        level = "warn"
+    elif thud == "LOUD_DROP_OR_LOFT":
+        headline = "Stay lower & lay the ball down smoothly"
+        detail = f"Audio caught a loud drop/thud onto the lane. Bend your {slide_word} knee deeper and roll the ball smoothly past your {slide_word} ankle."
+        decision = "Core biomechanics look solid — smoothing out the release drop improves direction and pin carry."
         level = "warn"
     elif g_sp["status"] == "YELLOW" or g_sh["status"] == "YELLOW" or g_el["status"] == "YELLOW":
         first_fix = what_to_fix[0] if what_to_fix else "Keep repeating your target arrow"
@@ -831,27 +884,30 @@ def analyze_video_fast(
         if len(frames) < 12:
             continue
 
-        poses = _track_frames_fast(frames, out_fps, model, hand=hand)
+        poses, world_samples = _track_frames_fast(frames, out_fps, model, hand=hand)
         det = sum(1 for p in poses if p.detected)
         if det < 6:
             continue
 
-        # Lock phase detection strictly around the actual foul-line throw (ignore sideways turn-around & walk-back!)
-        # Allow deeper spine tilt up to 50° for 2-handed bowlers!
-        max_foul_tilt = 52.0 if style == "2h" else 40.0
+        # Robust foul-line detection using ankle/hip horizon Y (immune to 1H-Hook & 2H shoulder rotation at backswing!)
+        max_foul_tilt = 54.0 if style == "2h" else 42.0
         valid_foul = [
             fi for fi, p in enumerate(poses)
             if p.detected and p.facing_away
-            and 0.08 <= (p.shoulder_width_px / max(fw, 1)) <= 0.40
+            and 0.06 <= (p.shoulder_width_px / max(fw, 1)) <= 0.42
             and abs(p.shoulder_tilt_deg) <= max_foul_tilt
         ]
         if len(valid_foul) >= 8:
-            # Take the earliest block where bowler reaches foul line (first 70% of window, before turning back!)
             pool = [fi for fi in valid_foul if fi <= int(len(poses) * 0.72)] or valid_foul
-            min_sw_v = min(poses[fi].shoulder_width_px for fi in pool)
-            foul_fi = next(fi for fi in pool if poses[fi].shoulder_width_px <= min_sw_v * 1.15)
+            # Furthest down-lane position = lowest ankle/hip Y in image (closest to lane horizon)
+            def _ankle_y(fi: int) -> float:
+                lm = poses[fi].landmarks_px
+                ys = [lm[k][1] for k in (L_ANKLE, R_ANKLE) if k in lm]
+                return max(ys) if ys else poses[fi].hip_center_y_px
+            min_ay = min(_ankle_y(fi) for fi in pool)
+            foul_fi = next(fi for fi in pool if _ankle_y(fi) <= min_ay + fh * 0.03)
             seg_lo = max(0, foul_fi - int(round(out_fps * 2.4)))
-            seg_hi = min(len(poses) - 1, foul_fi + int(round(out_fps * 1.0)))
+            seg_hi = min(len(poses) - 1, foul_fi + int(round(out_fps * 1.1)))
             seg = segment_throws(poses[seg_lo : seg_hi + 1], out_fps, force_single=True, style=style, hand=hand)[0]
             seg.start_idx += seg_lo
             seg.end_idx += seg_lo
@@ -860,7 +916,7 @@ def analyze_video_fast(
             seg = segment_throws(poses, out_fps, force_single=True, style=style, hand=hand)[0]
         seg.throw_num = idx
 
-        # Audio telemetry + OpenCV Ball Trajectory & Arrow Board + Before/After Pin Counter!
+        # Audio + Universal Ball Tracker + Active-Lane Pin Counter + Timing Spot + Release-Hand Cup!
         audio_wave = _extract_audio_window(video_path, s0, dur_w, sr=16000)
         audio_info = analyze_throw_audio(audio_wave, 16000, seg.metrics["release_timestamp_s"])
         rel_idx = seg.phase_indices["RELEASE"]
@@ -868,7 +924,12 @@ def analyze_video_fast(
         pindeck_name = f"throw_{idx}_pindeck.png"
         b_path = ball_info.get("curve_px") or []
         b_entry_x = float(b_path[-1][0]) if b_path else None
-        pin_info = analyze_pin_fall(frames, poses, rel_idx, out_fps, ball_info.get("trapezoid"), out_dir / pindeck_name, ball_entry_x=b_entry_x)
+        pin_info = analyze_pin_fall(
+            frames, poses, rel_idx, out_fps, ball_info.get("trapezoid"),
+            out_dir / pindeck_name, ball_entry_x=b_entry_x, style=style, hand=hand,
+        )
+        timing_info = analyze_timing_and_balance(poses, seg.phase_indices, out_fps, style=style, hand=hand)
+        hand_cup_info = analyze_release_hand_cup(frames, poses, rel_idx, out_fps, hand=hand)
 
         # Render fast CV replay (skeleton + glowing ball curve down the lane!)
         emit(f"Throw {idx}/{n_win}: Rendering replay, ball curve & hand zoom...", base_pct + int(35 / max(n_win, 1)))
@@ -886,30 +947,37 @@ def analyze_video_fast(
             else:
                 f_vis = fr
             if ball_info.get("tracked"):
-                f_vis = draw_ball_trajectory_overlay(f_vis, ball_info, fi)
+                f_vis = draw_ball_trajectory_overlay(f_vis, ball_info, fi, hand=hand)
             ann_frames.append(f_vis)
 
         replay_name = f"throw_{idx}_replay.mp4"
         _encode_hw_replay(ann_frames, out_fps, out_dir / replay_name)
 
-        # Also extract lightweight 3D world pose JSON (~30KB) for Three.js "Real vs Ideal Ghost" replay!
+        # Export 3D pose JSON DIRECTLY from clean raw world_samples (zero double-inference on annotated video!)
         pose3d_name = f"throw_{idx}_pose3d.json"
         pose3d_url = None
+        q_cid = quote(clip_id, safe="")
         try:
-            extract_3d_throw(
-                out_dir / replay_name,
+            build_3d_payload_from_samples(
+                raw_3d=world_samples["raw_3d"],
+                hip_x_2d=world_samples["hip_x_2d"],
+                sw_2d=world_samples["sw_2d"],
+                times=world_samples["times"],
                 throw_id=f"{clip_id}_t{idx}",
                 title=f"LIVE: {video_path.stem} — Throw #{idx}",
-                subtitle=f"Analyzed {datetime.now().strftime('%H:%M')} • Dip {abs(seg.metrics['shoulder_tilt_release_deg']):.1f}°",
+                subtitle=f"{datetime.now().strftime('%H:%M')} • {style.upper()} ({hand.upper()}) • Tilt {seg.metrics['shoulder_tilt_release_deg']:+.1f}°",
+                source_name=video_path.name,
                 out_json=out_dir / pose3d_name,
-                release_s_override=seg.metrics["release_timestamp_s"],
-                use_lite=True,
+                fps=out_fps,
+                release_local_s=seg.metrics["release_timestamp_s"],
+                hand=hand,
+                style=style,
             )
-            pose3d_url = f"/media/{clip_id}/{pose3d_name}"
+            pose3d_url = f"/media/{q_cid}/{quote(pose3d_name, safe='')}"
         except Exception:
             pose3d_url = None
 
-        # Render ±100ms Release Hand Micro-Zoom + 6-Phase Contact Sheet
+        # Render ±100ms Release Hand Micro-Zoom + 6-Phase Contact Sheet (RH/LH & Style aware!)
         raw_map = {fi: frames[fi] for fi in set(seg.phase_indices.values())}
         z_specs = release_zoom_frame_indices(rel_idx, out_fps, len(poses))
         for _, zi in z_specs:
@@ -917,8 +985,8 @@ def analyze_video_fast(
 
         zoom_name = f"throw_{idx}_hand_zoom.png"
         sheet_name = f"throw_{idx}_contact_sheet.png"
-        render_release_zoom_strip(raw_map, poses, seg, z_specs, out_dir / zoom_name, audio_info=audio_info)
-        render_contact_sheet(raw_map, poses, seg, out_dir / sheet_name)
+        render_release_zoom_strip(raw_map, poses, seg, z_specs, out_dir / zoom_name, audio_info=audio_info, hand=hand)
+        render_contact_sheet(raw_map, poses, seg, out_dir / sheet_name, hand=hand, style=style)
 
         cue = _build_coaching_cue(seg, audio_info, poses, style=style, hand=hand, ball_info=ball_info)
         throws_out.append(
@@ -926,25 +994,33 @@ def analyze_video_fast(
                 "throw_num": idx,
                 "style": style,
                 "hand": hand,
+                "starred": False,
                 "window_s": [s0, e0],
                 "overall_score": seg.overall_score,
                 "metrics": seg.metrics,
                 "grades": seg.grades,
                 "audio": audio_info,
+                "timing": timing_info,
+                "release_hand": hand_cup_info,
                 "ball": {
                     "tracked": bool(ball_info.get("tracked")),
                     "arrow_board": ball_info.get("arrow_board"),
                     "arrow_label": ball_info.get("arrow_label"),
                     "entry_board": ball_info.get("entry_board"),
+                    "breakpoint_board": ball_info.get("breakpoint_board"),
+                    "breakpoint_ft": ball_info.get("breakpoint_ft"),
                     "hook_boards": ball_info.get("hook_boards"),
+                    "entry_angle_deg": ball_info.get("entry_angle_deg"),
+                    "optical_speed_mph": ball_info.get("optical_speed_mph"),
+                    "path_3d": ball_info.get("path_3d"),
                 },
                 "pins": pin_info,
                 "cue": cue,
                 "files": {
-                    "replay": f"/media/{clip_id}/{replay_name}",
-                    "hand_zoom": f"/media/{clip_id}/{zoom_name}",
-                    "contact_sheet": f"/media/{clip_id}/{sheet_name}",
-                    "pindeck": f"/media/{clip_id}/{pindeck_name}" if pin_info.get("counted") else None,
+                    "replay": f"/media/{q_cid}/{quote(replay_name, safe='')}",
+                    "hand_zoom": f"/media/{q_cid}/{quote(zoom_name, safe='')}",
+                    "contact_sheet": f"/media/{q_cid}/{quote(sheet_name, safe='')}",
+                    "pindeck": f"/media/{q_cid}/{quote(pindeck_name, safe='')}" if pin_info.get("counted") else None,
                     "pose3d": pose3d_url,
                 },
             }
@@ -964,11 +1040,14 @@ def analyze_video_fast(
     }
     (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
-    # Symlink LATEST_LIVE for instant OpenCode ("check") lookup!
+    # Best-effort symlink (gracefully skipped on Windows without Developer Mode!)
     latest = ROOT / "output" / "LATEST_LIVE"
-    if latest.is_symlink() or latest.exists():
-        latest.unlink()
-    latest.symlink_to(out_dir)
+    try:
+        if latest.is_symlink() or latest.exists():
+            latest.unlink()
+        latest.symlink_to(out_dir)
+    except OSError:
+        pass
 
     emit(f"Done in {elapsed_s:.1f}s ({len(throws_out)} throw(s) found)!", 100)
     return result

@@ -79,9 +79,21 @@ class FramePose:
 
 
 def _angle_deg(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]) -> float:
-    """Angle at vertex b formed by points a-b-c in degrees."""
+    """2D Angle at vertex b formed by points a-b-c in degrees."""
     v1 = np.array([a[0] - b[0], a[1] - b[1]], dtype=np.float64)
     v2 = np.array([c[0] - b[0], c[1] - b[1]], dtype=np.float64)
+    n1 = np.linalg.norm(v1)
+    n2 = np.linalg.norm(v2)
+    if n1 < 1e-6 or n2 < 1e-6:
+        return 180.0
+    cos_val = np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0)
+    return float(math.degrees(math.acos(cos_val)))
+
+
+def _angle_deg_3d(a: tuple[float, float, float], b: tuple[float, float, float], c: tuple[float, float, float]) -> float:
+    """True 3D angle at vertex b (eliminates behind-the-bowler perspective foreshortening!)."""
+    v1 = np.array([a[0] - b[0], a[1] - b[1], a[2] - b[2]], dtype=np.float64)
+    v2 = np.array([c[0] - b[0], c[1] - b[1], c[2] - b[2]], dtype=np.float64)
     n1 = np.linalg.norm(v1)
     n2 = np.linalg.norm(v2)
     if n1 < 1e-6 or n2 < 1e-6:
@@ -157,6 +169,9 @@ def extract_video_poses(
     inf_w = max(64, int(round(orig_w * inf_scale)))
     inf_h = max(64, int(round(orig_h * inf_scale)))
 
+    if not Path(model_path).exists():
+        from setup_models import ensure_model
+        model_path = ensure_model(Path(model_path).name)
     base_options = mp_python.BaseOptions(model_asset_path=str(model_path))
     options = vision.PoseLandmarkerOptions(
         base_options=base_options,
@@ -192,6 +207,16 @@ def extract_video_poses(
                 frame_idx += 1
                 continue
 
+            # Grab matching 3D world landmarks (eliminates 2D perspective elbow foreshortening!)
+            primary_w = None
+            if result.pose_world_landmarks:
+                try:
+                    p_idx = result.pose_landmarks.index(primary)
+                    if p_idx < len(result.pose_world_landmarks):
+                        primary_w = result.pose_world_landmarks[p_idx]
+                except Exception:
+                    primary_w = result.pose_world_landmarks[0]
+
             lm_px: dict[int, tuple[float, float, float]] = {}
             for idx in (
                 NOSE, L_SHOULDER, R_SHOULDER, L_ELBOW, R_ELBOW,
@@ -207,21 +232,27 @@ def extract_video_poses(
             nose = lm_px[NOSE]
 
             is_left = str(hand).lower() == "left"
+            t_sh_id = L_SHOULDER if is_left else R_SHOULDER
+            t_el_id = L_ELBOW if is_left else R_ELBOW
+            t_wr_id = L_WRIST if is_left else R_WRIST
+            o_wr_id = R_WRIST if is_left else L_WRIST
             t_sh = ls if is_left else rs
             o_sh = rs if is_left else ls
-            t_el = lm_px[L_ELBOW] if is_left else lm_px[R_ELBOW]
-            t_wr = lm_px[L_WRIST] if is_left else lm_px[R_WRIST]
-            o_wr = lm_px[R_WRIST] if is_left else lm_px[L_WRIST]
+            t_el = lm_px[t_el_id]
+            t_wr = lm_px[t_wr_id]
+            o_wr = lm_px[o_wr_id]
 
             sw = max(math.hypot(rs[0] - ls[0], rs[1] - ls[1]), 15.0)
-            # Behind-the-bowler view: right shoulder is to the right of left shoulder
             facing_away = rs[0] >= ls[0]
             facing_sign = 1.0 if facing_away else -1.0
             hand_sign = -1.0 if is_left else 1.0
 
-            # Signed swing plane deviation: < 0 = inward/behind back, > 0 = wide outside
             swing_dev = ((t_wr[0] - t_sh[0]) / sw) * facing_sign * hand_sign
-            elbow_deg = _angle_deg((t_sh[0], t_sh[1]), (t_el[0], t_el[1]), (t_wr[0], t_wr[1]))
+            if primary_w is not None:
+                ws, we, ww = primary_w[t_sh_id], primary_w[t_el_id], primary_w[t_wr_id]
+                elbow_deg = _angle_deg_3d((ws.x, ws.y, ws.z), (we.x, we.y, we.z), (ww.x, ww.y, ww.z))
+            else:
+                elbow_deg = _angle_deg((t_sh[0], t_sh[1]), (t_el[0], t_el[1]), (t_wr[0], t_wr[1]))
 
             # Shoulder tilt: positive when throwing shoulder is lower (larger y) than off shoulder
             dx_sh = abs(rs[0] - ls[0]) + 1e-6

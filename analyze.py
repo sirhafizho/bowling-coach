@@ -208,9 +208,12 @@ def analyze_video(
 
     # Maintain a convenient pointer to the latest session for OpenCode ("analyze my latest frame")
     latest_link = output_root / "LATEST"
-    if latest_link.is_symlink() or latest_link.exists():
-        latest_link.unlink()
-    latest_link.symlink_to(session_dir.name)
+    try:
+        if latest_link.is_symlink() or latest_link.exists():
+            latest_link.unlink()
+        latest_link.symlink_to(session_dir.name)
+    except OSError:
+        pass
 
     print(f"[4/4] Done! Results saved to: {session_dir}\n")
     for t in report["throws"]:

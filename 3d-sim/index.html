@@ -212,9 +212,11 @@
         </div>
         <div class="btn-group">
           <button class="btn sm ok-active" id="togGhost" onclick="toggleGuide('ghost')">Green Ghost: ON</button>
+          <button class="btn sm" id="togRef" onclick="toggleBestRef()" title="Overlay your own starred/best real throw instead of synthetic ghost!">⭐ Best Ghost: OFF</button>
           <button class="btn sm" id="togSplit" onclick="toggleGuide('split')">Layout: Overlaid</button>
           <button class="btn sm ok-active" id="togPlane" onclick="toggleGuide('plane')">Green Plane: ON</button>
           <button class="btn sm ok-active" id="togArc" onclick="toggleGuide('arc')">Arcs: ON</button>
+          <button class="btn sm" id="togRibbons" onclick="toggleRibbons()" title="Show last 10 session ball paths down the 3D lane!">Ribbons: OFF</button>
         </div>
         <div class="hint">🟠 Orange = YOUR real MediaPipe 3D pose • 🟢 Green = Ideal Ghost • Drag to orbit 360°</div>
       </div>
@@ -564,6 +566,139 @@
     realBall.castShadow = true;
     realRig.add(realBall);
 
+    // Sprint 2: Translucent CYAN "My Best Throw" Reference 3D Skeleton Rig (Best-vs-Latest comparison!)
+    const refRig = new THREE.Group();
+    refRig.visible = false;
+    scene.add(refRig);
+    const matRef = new THREE.MeshStandardMaterial({
+      color: 0x22d3ee, emissive: 0x0891b2, emissiveIntensity: 0.45,
+      transparent: true, opacity: 0.46, depthWrite: false, roughness: 0.3,
+    });
+    const refHead = new THREE.Mesh(new THREE.SphereGeometry(0.10, 14, 14), matRef);
+    refRig.add(refHead);
+    const refBones = REAL_EDGES.map(([a, b, kind]) => {
+      const rad = kind === "arm" ? 0.030 : (kind === "sh" ? 0.020 : 0.025);
+      const mesh = new THREE.Mesh(unitCyl, matRef);
+      refRig.add(mesh);
+      return { a, b, rad, mesh };
+    });
+
+    // Sprint 2: 3D Multi-Throw Ribbon Bundle Group & 3D Spare Laser Sightline Group
+    const ribbonsGroup = new THREE.Group();
+    ribbonsGroup.visible = false;
+    scene.add(ribbonsGroup);
+
+    const spareGroup = new THREE.Group();
+    spareGroup.visible = false;
+    scene.add(spareGroup);
+
+    function boardToLaneX(board, hand) {
+      // Board 20 = center (x=0). Regulation lane width = 1.054m across 38 board intervals.
+      const xRH = ((20.0 - board) / 38.0) * 1.054;
+      return hand === "left" ? -xRH : xRH;
+    }
+
+    let REF_DATA = null;
+    let USE_BEST_REF = false;
+    let SHOW_RIBBONS = false;
+
+    function samplePoseData(data, u) {
+      if (!data || !data.frames || !data.frames.length) return null;
+      const fs = data.frames;
+      if (u < fs[0].u - 0.02) return null;
+      if (u <= fs[0].u) return fs[0];
+      if (u >= fs[fs.length - 1].u) return fs[fs.length - 1];
+      for (let i = 0; i < fs.length - 1; i++) {
+        const a = fs[i], b = fs[i + 1];
+        if (u >= a.u && u <= b.u) {
+          const t = (u - a.u) / Math.max(1e-5, b.u - a.u);
+          const j = {};
+          for (const k of Object.keys(a.j)) {
+            j[k] = [lerp(a.j[k][0], b.j[k][0], t), lerp(a.j[k][1], b.j[k][1], t), lerp(a.j[k][2], b.j[k][2], t)];
+          }
+          return { u, dip_deg: lerp(a.dip_deg, b.dip_deg, t), elbow_deg: lerp(a.elbow_deg, b.elbow_deg, t), j };
+        }
+      }
+      return fs[fs.length - 1];
+    }
+
+    window.renderSpareSightline = async (pinsStr) => {
+      while (spareGroup.children.length) spareGroup.remove(spareGroup.children[0]);
+      if (!pinsStr) { spareGroup.visible = false; return; }
+      try {
+        const r = await fetch(`/api/spare-plan?pins=${encodeURIComponent(pinsStr)}&style=${encodeURIComponent(bowlerStyle)}&hand=${encodeURIComponent(bowlerHand)}`);
+        if (!r.ok) return;
+        const plan = await r.json();
+        if (!plan.sightline_3d || plan.sightline_3d.length < 2) { spareGroup.visible = false; return; }
+        const pts = plan.sightline_3d.map(pt => new THREE.Vector3(boardToLaneX(pt.board, bowlerHand), 0.035, -(pt.z_ft * 0.3048)));
+        // Extend start point onto approach (+3.2m behind foul line) at Stand Board!
+        const xStand = boardToLaneX(plan.stand_board, bowlerHand);
+        pts.unshift(new THREE.Vector3(xStand, 0.035, 3.10));
+
+        const laserGeo = new THREE.BufferGeometry().setFromPoints(pts);
+        const laserMat = new THREE.LineBasicMaterial({ color: 0xe879f9 });
+        spareGroup.add(new THREE.Line(laserGeo, laserMat));
+
+        // Glowing Stand-Board ring on approach, Target Arrow ring at 15ft, & Key-Pin beacon at 60ft!
+        const standRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.06, 0.11, 24),
+          new THREE.MeshBasicMaterial({ color: 0x22d3ee, side: THREE.DoubleSide })
+        );
+        standRing.rotation.x = -Math.PI / 2;
+        standRing.position.set(xStand, 0.015, 3.10);
+        spareGroup.add(standRing);
+
+        const arrRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.05, 0.095, 24),
+          new THREE.MeshBasicMaterial({ color: 0xe879f9, side: THREE.DoubleSide })
+        );
+        arrRing.rotation.x = -Math.PI / 2;
+        arrRing.position.set(boardToLaneX(plan.target_arrow_board, bowlerHand), 0.015, -4.57);
+        spareGroup.add(arrRing);
+
+        const kpBeacon = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.04, 0.07, 0.55, 16),
+          new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.72 })
+        );
+        kpBeacon.position.set(boardToLaneX(plan.key_pin_board, bowlerHand), 0.28, -18.29);
+        spareGroup.add(kpBeacon);
+
+        spareGroup.visible = true;
+        document.getElementById("phaseBadge").textContent = `SPARE LASER • PIN ${plan.key_pin}`;
+        document.getElementById("coachText").textContent = `${plan.system}: ${plan.cue}` + (plan.warning ? ` ⚠ ${plan.warning}` : "");
+      } catch {}
+    };
+
+    window.toggleRibbons = async () => {
+      SHOW_RIBBONS = !SHOW_RIBBONS;
+      const btn = document.getElementById("togRibbons");
+      if (btn) { btn.textContent = `Ribbons: ${SHOW_RIBBONS ? "ON" : "OFF"}`; btn.className = "btn sm" + (SHOW_RIBBONS ? " cam-active" : ""); }
+      if (!SHOW_RIBBONS) { ribbonsGroup.visible = false; return; }
+      while (ribbonsGroup.children.length) ribbonsGroup.remove(ribbonsGroup.children[0]);
+      try {
+        const a = await (await fetch("/api/analytics")).json();
+        const ribs = a.ribbons_3d || [];
+        ribs.forEach((rb, idx) => {
+          const pts = rb.pts.map(pt => new THREE.Vector3(boardToLaneX(pt.board, rb.hand || bowlerHand), 0.05 + idx * 0.004, -(pt.z_frac * 18.29)));
+          const geo = new THREE.BufferGeometry().setFromPoints(pts);
+          const col = rb.outlier ? 0xf59e0b : 0x22d3ee;
+          ribbonsGroup.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.8 })));
+        });
+        ribbonsGroup.visible = ribs.length > 0;
+      } catch {}
+    };
+
+    window.toggleBestRef = () => {
+      if (!REF_DATA) {
+        document.getElementById("coachText").textContent = "Star (⭐) any throw in Live Coach first to unlock 'My Best Throw vs. Latest' 3D comparison!";
+        return;
+      }
+      USE_BEST_REF = !USE_BEST_REF;
+      const b = document.getElementById("togRef");
+      if (b) { b.textContent = `⭐ Best Ghost: ${USE_BEST_REF ? "ON" : "OFF"}`; b.className = "btn sm" + (USE_BEST_REF ? " cam-active" : ""); }
+      updateScene(simU);
+    };
+
     const UP_VEC = new THREE.Vector3(0, 1, 0);
     function placeBone(mesh, pA, pB, rad) {
       const dir = new THREE.Vector3().subVectors(pB, pA);
@@ -823,55 +958,90 @@
         const rp = sampleRealPose(u);
         if (!rp) {
           realRig.visible = false;
+          refRig.visible = false;
           driftLine.visible = false;
           document.getElementById("phaseBadge").textContent = "ENTERING FRAME...";
           document.getElementById("coachText").textContent = `${REAL_DATA.title} — Full body enters camera view at Step 2–3 (scrub to 04 Backswing or 05 Release!).`;
           document.getElementById("scrubber").value = Math.round(u * 1000);
           return;
         }
+        const realHand = REAL_DATA.hand || bowlerHand;
+        const realIsLeft = realHand === "left";
+        const rHSign = realIsLeft ? -1 : 1;
+        const twKey = realIsLeft ? "l_wri" : "r_wri";
+        const teKey = realIsLeft ? "l_elb" : "r_elb";
+        const tsKey = realIsLeft ? "l_sh" : "r_sh";
+
         const vecs = {};
         for (const [k, [x, y, z]] of Object.entries(rp.j)) {
           vecs[k] = new THREE.Vector3(x + realOffset, y, z);
         }
         realHead.position.copy(vecs.nose);
         for (const [k, sph] of Object.entries(realJointSpheres)) sph.position.copy(vecs[k]);
-        realBones.forEach(b => placeBone(b.mesh, vecs[b.a], vecs[b.b], b.rad));
+        // Dynamically highlight throwing arm in cyan (L_* for LH, R_* for RH!)
+        realBones.forEach(b => {
+          const isThrowBone = (b.a === tsKey && b.b === teKey) || (b.a === teKey && b.b === twKey);
+          b.mesh.material = (b.a === "l_sh" && b.b === "r_sh") ? matRealSh : (isThrowBone ? matRealArm : matRealBody);
+          placeBone(b.mesh, vecs[b.a], vecs[b.b], b.rad);
+        });
 
-        // Color real shoulder bar & arm by actual dip/drift!
-        const realDip = Math.abs(rp.dip_deg);
-        matRealSh.color.setHex(realDip > 14 ? 0xef4444 : 0x22c55e);
+        // Style-aware real shoulder/spine tilt grading (NO MORE hardcoded <=14° turning 2H throws red!)
+        const rawDip = rp.dip_deg;
+        const realDipOk = bowlerStyle === "2h"
+          ? (rawDip >= 12 && rawDip <= 40)
+          : (bowlerStyle === "1h_hook" ? (rawDip >= 5 && rawDip <= 26) : (Math.abs(rawDip) <= 14));
+        matRealSh.color.setHex(realDipOk ? 0x22c55e : 0xef4444);
 
-        // Real bowling ball: follows real right wrist until release (u=0.645), then rolls!
-        const rw = vecs.r_wri;
-        if (u <= 0.645) {
-          realBall.position.set(rw.x, Math.max(ballRadius, rw.y - 0.08), rw.z - 0.06);
+        // Sprint 2: Best-vs-Latest Cyan 3D Ghost (when starred Best Throw is active!)
+        let ghostTargetWrist = syn.wristW;
+        if (USE_BEST_REF && REF_DATA) {
+          const refP = samplePoseData(REF_DATA, u);
+          bowler.visible = false;
+          if (refP) {
+            refRig.visible = guides.ghost;
+            const rVecs = {};
+            for (const [k, [x, y, z]] of Object.entries(refP.j)) rVecs[k] = new THREE.Vector3(x + splitOffset, y, z);
+            refHead.position.copy(rVecs.nose);
+            refBones.forEach(b => placeBone(b.mesh, rVecs[b.a], rVecs[b.b], b.rad));
+            ghostTargetWrist = rVecs[twKey] || syn.wristW;
+          } else {
+            refRig.visible = false;
+          }
         } else {
-          const relFrame = sampleRealPose(0.645);
-          const relX = relFrame.j.r_wri[0] + realOffset;
-          const tRoll = (u - 0.645) / (0.88 - 0.645);
-          const tc = Math.min(tRoll, 1.15);
-          const driftFactor = (relFrame.j.r_wri[0] - PLANE_X) * 1.4;
-          realBall.position.set(lerp(relX, 0.045 + driftFactor + realOffset, Math.min(tc, 1)), ballRadius, lerp(0.10, -18.3, tc));
+          refRig.visible = false;
         }
 
-        // Compute true biomechanical 3D Wrist Drift (subtracting visual side-by-side layout offset!)
+        // Real bowling ball: follows real THROWING wrist (L_WRIST for LH, R_WRIST for RH!)
+        const tw = vecs[twKey];
+        if (u <= 0.645) {
+          realBall.position.set(tw.x, Math.max(ballRadius, tw.y - 0.08), tw.z - 0.06);
+        } else {
+          const relFrame = sampleRealPose(0.645);
+          const relX = relFrame.j[twKey][0] + realOffset;
+          const tRoll = (u - 0.645) / (0.88 - 0.645);
+          const tc = Math.min(tRoll, 1.15);
+          const driftFactor = (relFrame.j[twKey][0] - (PLANE_X * rHSign)) * 1.4;
+          realBall.position.set(lerp(relX, (0.045 * rHSign) + driftFactor + realOffset, Math.min(tc, 1)), ballRadius, lerp(0.10, -18.3, tc));
+        }
+
+        // True biomechanical 3D Wrist Drift against either Ideal Ghost OR Your Starred Best Throw!
         const visualShift = realOffset - splitOffset;
-        const rwAligned = new THREE.Vector3(rw.x - visualShift, rw.y, rw.z);
-        const dx_cm = (rwAligned.x - syn.wristW.x) * 100;
-        const dist_cm = rwAligned.distanceTo(syn.wristW) * 100;
+        const twAligned = new THREE.Vector3(tw.x - visualShift, tw.y, tw.z);
+        const dx_cm = (twAligned.x - ghostTargetWrist.x) * 100;
+        const dist_cm = twAligned.distanceTo(ghostTargetWrist) * 100;
         const dist_in = dist_cm / 2.54;
-        driftLineGeo.setFromPoints([rw, syn.wristW]);
+        driftLineGeo.setFromPoints([tw, ghostTargetWrist]);
         driftLineMat.color.setHex(Math.abs(dx_cm) > 12 ? 0xef4444 : (Math.abs(dx_cm) > 6 ? 0xf59e0b : 0x22c55e));
 
-        // Update HUD for Real vs Ghost!
-        document.getElementById("mk1").textContent = "Your Dip (Ghost 3°)";
+        const ghostLbl = bowlerStyle === "2h" ? "Ghost 26°" : (bowlerStyle === "1h_hook" ? "Ghost 16°" : "Ghost 3°");
+        document.getElementById("mk1").textContent = USE_BEST_REF ? "Your Tilt (vs Best)" : `Your Tilt (${ghostLbl})`;
         const mDip = document.getElementById("mDip");
-        mDip.textContent = `${realDip.toFixed(1)}°`;
-        mDip.className = "mv " + (realDip <= 14 ? "c-ok" : "c-bad");
+        mDip.textContent = `${rawDip >= 0 ? "+" : ""}${rawDip.toFixed(1)}°`;
+        mDip.className = "mv " + (realDipOk ? "c-ok" : "c-bad");
 
-        document.getElementById("mk2").textContent = "Wrist vs Ghost";
+        document.getElementById("mk2").textContent = USE_BEST_REF ? "Wrist vs My Best" : "Wrist vs Ghost";
         const mPath = document.getElementById("mPath");
-        const dirTxt = Math.abs(dx_cm) < 5 ? "ON GHOST ✓" : (dx_cm > 0 ? `+${dx_cm.toFixed(0)}cm RIGHT` : `${dx_cm.toFixed(0)}cm LEFT`);
+        const dirTxt = Math.abs(dx_cm) < 5 ? "ON TARGET ✓" : (dx_cm > 0 ? `+${dx_cm.toFixed(0)}cm RIGHT` : `${dx_cm.toFixed(0)}cm LEFT`);
         mPath.textContent = dirTxt;
         mPath.className = "mv " + (Math.abs(dx_cm) <= 8 ? "c-ok" : (Math.abs(dx_cm) <= 15 ? "c-org" : "c-bad"));
 
@@ -881,11 +1051,13 @@
         mFoot.className = "mv c-cyan";
 
         const badge = document.getElementById("phaseBadge");
-        badge.textContent = u < 0.56 ? "REAL APPROACH" : (u < 0.68 ? "REAL RELEASE vs GHOST" : "REAL FOLLOW-THROUGH");
+        const cmpTag = USE_BEST_REF ? "vs MY BEST ⭐" : "vs IDEAL GHOST";
+        badge.textContent = u < 0.56 ? `REAL APPROACH ${cmpTag}` : (u < 0.68 ? `REAL RELEASE ${cmpTag}` : `FOLLOW-THROUGH ${cmpTag}`);
         badge.className = "phase-badge real";
         document.getElementById("coachText").textContent =
           `${REAL_DATA.title} — ${REAL_DATA.subtitle} (3D wrist gap: ${dist_cm.toFixed(0)} cm / ${dist_in.toFixed(1)} in)`;
       } else {
+        refRig.visible = false;
         const isBad = mode === "bad";
         const armSide = bowlerHand === "left" ? "left" : "right";
         const slideSide = bowlerHand === "left" ? "right" : "left";
@@ -965,7 +1137,8 @@
 
       if (REAL_DATA && REAL_DATA.frames.length) {
         const rOff = guides.split ? 0.45 : 0.0;
-        const rawPts = REAL_DATA.frames.map(f => new THREE.Vector3(f.j.r_wri[0] + rOff, f.j.r_wri[1], f.j.r_wri[2]));
+        const twKey = (REAL_DATA.hand || bowlerHand) === "left" ? "l_wri" : "r_wri";
+        const rawPts = REAL_DATA.frames.map(f => new THREE.Vector3(f.j[twKey][0] + rOff, f.j[twKey][1], f.j[twKey][2]));
         // Subsample + Catmull-Rom spline smooths out single-camera depth (Z) jitter!
         const step = Math.max(1, Math.floor(rawPts.length / 8));
         const ctrl = rawPts.filter((_, idx) => idx % step === 0 || idx === rawPts.length - 1);
@@ -1007,7 +1180,18 @@
         setMode("good");
         return;
       }
-      sel.innerHTML = list.map(item => `<option value="${item.url}">${item.title}</option>`).join("");
+      sel.innerHTML = "";
+      list.forEach(item => {
+        const opt = document.createElement("option");
+        opt.value = item.url;
+        opt.textContent = item.title;
+        sel.appendChild(opt);
+      });
+      // Auto-load starred ⭐ Best Throw (or second throw) into REF_DATA for Best-vs-Latest 3D Ghost!
+      const starredItem = list.find(x => x.starred) || (list.length >= 2 ? list[1] : null);
+      if (starredItem) {
+        fetch(starredItem.url).then(r => r.ok ? r.json() : null).then(d => { if (d) REF_DATA = d; }).catch(() => {});
+      }
       const targetUrl = preselectUrl || list[0].url;
       if (preselectUrl && !list.some(x => x.url === preselectUrl)) {
         const opt = document.createElement("option");
@@ -1031,7 +1215,10 @@
 
     window.setCam = (name) => {
       const p = CAM_PRESETS[name]; if (!p) return;
-      camera.position.set(...p.pos); controls.target.set(...p.target); controls.update();
+      const hSign = bowlerHand === "left" ? -1 : 1;
+      camera.position.set(p.pos[0] * hSign, p.pos[1], p.pos[2]);
+      controls.target.set(p.target[0] * hSign, p.target[1], p.target[2]);
+      controls.update();
       document.querySelectorAll("[id^='cam-']").forEach(el => el.classList.remove("cam-active"));
       document.getElementById("cam-" + name)?.classList.add("cam-active");
       if (name === "hand") { simU = 0.645; playing = false; syncPlayBtn(); updateScene(simU); }
@@ -1112,8 +1299,13 @@
       if (camM) window.setCam(camM[1].toLowerCase());
       const modeM = reply.match(/\[MODE:(real|good|bad)\]/i);
       if (modeM) window.setMode(modeM[1].toLowerCase());
-      const jumpM = reply.match(/\[JUMP:([0-9.]+)\]/i);
-      if (jumpM) window.jumpTo(Math.min(1, Math.max(0, parseFloat(jumpM[1]))));
+      const jumpM = reply.match(/\[JUMP:([^\]]+)\]/i);
+      if (jumpM) {
+        const raw = jumpM[1].trim().toLowerCase();
+        const map = { setup: 0.06, push: 0.22, back: 0.50, down: 0.58, release: 0.645, follow: 0.76 };
+        const val = map[raw] !== undefined ? map[raw] : parseFloat(raw);
+        if (!Number.isNaN(val)) window.jumpTo(Math.min(1, Math.max(0, val)));
+      }
       const splitM = reply.match(/\[SPLIT:(on|off)\]/i);
       if (splitM && ((splitM[1].toLowerCase() === "on") !== guides.split)) window.toggleGuide("split");
       return reply.replace(/\[(CAM|MODE|JUMP|SPLIT):[^\]]+\]/gi, "").trim();
@@ -1187,6 +1379,7 @@
       if (d.key === "MODE") setMode(d.val);
       if (d.key === "STYLE") setStyle(d.val);
       if (d.key === "HAND") setHand(d.val);
+      if (d.key === "SPARE") renderSpareSightline(d.val);
       if (d.key === "SPLIT" && ((d.val === "on") !== guides.split)) toggleGuide("split");
       if (d.key === "JUMP") {
         const map = { setup: 0.06, push: 0.22, back: 0.50, down: 0.58, release: 0.645, follow: 0.76 };
@@ -1195,11 +1388,16 @@
       }
     });
 
-    // Populate AI chat model dropdown dynamically from /api/chat/config
+    // Populate AI chat model dropdown safely from /api/chat/config (zero innerHTML XSS!)
     fetch("/api/chat/config").then(r => r.ok ? r.json() : null).then(cfg => {
       const sel = document.getElementById("chatModel");
       if (cfg && cfg.models && cfg.models.length && sel) {
-        sel.innerHTML = cfg.models.map(m => `<option value="${m.id}">${m.label}</option>`).join("");
+        sel.innerHTML = "";
+        cfg.models.forEach(m => {
+          const opt = document.createElement("option");
+          opt.value = m.id; opt.textContent = m.label;
+          sel.appendChild(opt);
+        });
       }
     }).catch(() => {});
 
@@ -1207,6 +1405,7 @@
     const qp = new URLSearchParams(window.location.search);
     if (qp.get("style")) setStyle(qp.get("style"));
     if (qp.get("hand")) setHand(qp.get("hand"));
+    if (qp.get("spare")) renderSpareSightline(qp.get("spare"));
     // Compact embed mode when shown inline inside the main app (hides duplicate chat button!)
     if (qp.get("embed") === "1") {
       document.querySelector(".chat-fab")?.remove();

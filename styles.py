@@ -215,27 +215,39 @@ def grade_throw_for_style(
             el_st, el_sc = "RED", 35
             el_note = f"Heavy muscling/pulling ({elb_mean:.0f}°) — relax {arm_word} arm & trust gravity"
 
-    # 3. SPINE / SHOULDER TILT (style-specific!)
-    if prof.tilt_ideal_min <= tilt_abs <= prof.tilt_ideal_max:
-        sh_st, sh_sc = "GREEN", 95
-        sh_note = (
-            f"Ideal 2H spine tilt ({tilt_abs:.1f}°) — clears hip cleanly for high rev rate"
-            if prof.uses_two_hands
-            else f"Athletic spine tilt ({tilt_abs:.1f}°) — great hip clearance for hook release"
-            if prof.style_id == "1h_hook"
-            else "Level, balanced shoulders at the foul line"
-        )
-    elif tilt_abs < prof.tilt_ideal_min:
-        sh_st, sh_sc = "YELLOW", 74
-        sh_note = (
-            f"Slightly upright ({tilt_abs:.1f}°) for {prof.short_label} — add gentle spine tilt to clear your hip"
-        )
-    elif tilt_abs <= prof.tilt_warn_max:
-        sh_st, sh_sc = "YELLOW", 66
-        sh_note = f"Tilt slightly steep ({tilt_abs:.1f}°) — keep chest stable through release"
+    # 3. SPINE / SHOULDER TILT (SIGNED! Positive = leaning toward throwing arm / hip clearance; negative = leaning away!)
+    if prof.style_id == "1h_straight":
+        # Straight bowlers want level shoulders in EITHER direction (|tilt| <= 14°)
+        if tilt_abs <= prof.tilt_ideal_max:
+            sh_st, sh_sc = "GREEN", 95
+            sh_note = "Level, balanced shoulders at the foul line"
+        elif tilt_abs <= prof.tilt_warn_max:
+            sh_st, sh_sc = "YELLOW", 66
+            sh_note = f"Slight shoulder tilt ({tilt_raw:+.1f}°) — keep chest square to target"
+        else:
+            sh_st, sh_sc = "RED", 35
+            sh_note = f"Big shoulder collapse ({tilt_raw:+.1f}°) — slows steps & hurts accuracy"
     else:
-        sh_st, sh_sc = "RED", 35
-        sh_note = f"Over-collapsing side ({tilt_abs:.1f}°) — slows down steps & stabilizes balance"
+        # 1H Hook & 2-Handed REQUIRE positive spine tilt toward throwing side to clear hip!
+        if prof.tilt_ideal_min <= tilt_raw <= prof.tilt_ideal_max:
+            sh_st, sh_sc = "GREEN", 95
+            sh_note = (
+                f"Ideal 2H spine tilt ({tilt_raw:+.1f}°) — clears hip cleanly for high rev rate"
+                if prof.uses_two_hands
+                else f"Athletic spine tilt ({tilt_raw:+.1f}°) — great hip clearance for hook release"
+            )
+        elif tilt_raw < -6.0:
+            sh_st, sh_sc = "RED", 38
+            sh_note = f"Leaning AWAY from ball ({tilt_raw:+.1f}°) — tilt toward {arm_word} side to clear hip"
+        elif tilt_raw < prof.tilt_ideal_min:
+            sh_st, sh_sc = "YELLOW", 74
+            sh_note = f"Slightly upright ({tilt_raw:+.1f}°) for {prof.short_label} — add gentle tilt toward {arm_word} side"
+        elif tilt_raw <= prof.tilt_warn_max:
+            sh_st, sh_sc = "YELLOW", 66
+            sh_note = f"Tilt slightly steep ({tilt_raw:+.1f}°) — keep chest stable through release"
+        else:
+            sh_st, sh_sc = "RED", 35
+            sh_note = f"Over-collapsing {arm_word} side ({tilt_raw:+.1f}°) — stabilize your base at the foul line"
 
     # 4. BALANCE & FOLLOW-THROUGH
     if head_b <= prof.head_green and ft_h >= prof.ft_green:

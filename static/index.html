@@ -51,6 +51,23 @@
     }
     .pin-banner-top { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 800; }
     .pin-tip { font-size: 12.5px; color: #93C5FD; }
+    .analytics-bar {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 12px 16px; margin-bottom: 14px; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between;
+    }
+    .an-kpis { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+    .an-kpi { display: flex; flex-direction: column; }
+    .an-k { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .an-v { font-size: 16px; font-weight: 800; }
+    .an-drill { font-size: 12.5px; color: #CBD5E1; max-width: 440px; }
+    .spare-box { background: #0D121B; border: 1px solid #222C3E; border-radius: 12px; padding: 12px; margin-top: 8px; }
+    .pin-tri { display: flex; flex-direction: column; gap: 5px; align-items: center; margin: 8px 0; }
+    .pin-row { display: flex; gap: 7px; }
+    .pdot {
+      width: 28px; height: 28px; border-radius: 50%; border: 1.5px solid #475569; background: #111827;
+      color: #94A3B8; font-size: 11px; font-weight: 800; cursor: pointer; display: flex; align-items: center; justify-content: center;
+    }
+    .pdot.up { background: #F8FAFC; color: #0F172A; border-color: #22D3EE; box-shadow: 0 0 8px rgba(34,211,238,0.45); }
     .logo { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
     .logo span { color: var(--green); }
     .status {
@@ -320,6 +337,7 @@
         <button class="nav-tab active" id="hand-right" onclick="setProfile(null, 'right')" style="padding:5px 9px; font-size:12px;">RH</button>
         <button class="nav-tab" id="hand-left" onclick="setProfile(null, 'left')" style="padding:5px 9px; font-size:12px;">LH</button>
       </div>
+      <button class="btn" id="voiceBtn" onclick="toggleVoice()" title="Hands-Free Alley Audio Cue (Web Speech TTS)" style="padding:6px 10px; font-size:12px;">🔇 Audio Cue</button>
       <div class="status"><span class="dot" id="dot"></span><span id="statusTxt">Ready</span></div>
     </div>
   </div>
@@ -344,8 +362,40 @@
     <div class="live-log" id="liveLog"></div>
   </div>
 
+  <!-- Sprint 2: Consistency & Repeatability Engine Strip -->
+  <div id="analyticsStrip"></div>
+
   <!-- 2 & 3. Main Feedback Area -->
   <div id="main"></div>
+
+  <!-- Sprint 2: Interactive Style-Aware 10-Pin Spare Calculator -->
+  <details id="spareDetails" style="margin-top:12px;">
+    <summary>🎯 Style-Aware 3D Spare Calculator (3-6-9 / Diagonal / 2H Cross-Lane)</summary>
+    <div class="spare-box">
+      <div style="font-size:12px; color:var(--muted); text-align:center;">Tap standing pin(s) to calculate your exact Stand Board → Target Arrow (adjusted for your personal drift!)</div>
+      <div class="pin-tri" id="pinTri">
+        <div class="pin-row">
+          <button class="pdot" data-pin="7" onclick="toggleSparePin(7)">7</button>
+          <button class="pdot" data-pin="8" onclick="toggleSparePin(8)">8</button>
+          <button class="pdot" data-pin="9" onclick="toggleSparePin(9)">9</button>
+          <button class="pdot up" data-pin="10" onclick="toggleSparePin(10)">10</button>
+        </div>
+        <div class="pin-row">
+          <button class="pdot" data-pin="4" onclick="toggleSparePin(4)">4</button>
+          <button class="pdot" data-pin="5" onclick="toggleSparePin(5)">5</button>
+          <button class="pdot" data-pin="6" onclick="toggleSparePin(6)">6</button>
+        </div>
+        <div class="pin-row">
+          <button class="pdot" data-pin="2" onclick="toggleSparePin(2)">2</button>
+          <button class="pdot" data-pin="3" onclick="toggleSparePin(3)">3</button>
+        </div>
+        <div class="pin-row">
+          <button class="pdot" data-pin="1" onclick="toggleSparePin(1)">1</button>
+        </div>
+      </div>
+      <div id="spareResult" style="font-size:13px; text-align:center; margin-top:6px;"></div>
+    </div>
+  </details>
 
   <!-- Collapsible Past Throws -->
   <details id="histDetails" open>
@@ -381,10 +431,44 @@
 
 <script>
   let HISTORY = [];
+  let ANALYTICS = null;
   let CI = 0, TI = 0, SPEED = 0.5, REPLAY_MODE = "2d";
   let BOWLER_STYLE = localStorage.getItem("bc_style") || "1h_straight";
   let BOWLER_HAND = localStorage.getItem("bc_hand") || "right";
-  let T_INT = null, T_START = 0;
+  let VOICE_ON = localStorage.getItem("bc_voice") === "1";
+  let SPARE_PINS = new Set([10]);
+  let T_INT = null, T_START = 0, HIDE_TIMER = null;
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function syncVoiceUI() {
+    const b = document.getElementById("voiceBtn");
+    if (b) { b.textContent = VOICE_ON ? "🔊 Audio Cue: ON" : "🔇 Audio Cue"; b.className = "btn" + (VOICE_ON ? " active" : ""); }
+  }
+  function toggleVoice() {
+    VOICE_ON = !VOICE_ON;
+    localStorage.setItem("bc_voice", VOICE_ON ? "1" : "0");
+    syncVoiceUI();
+    if (VOICE_ON && window.speechSynthesis) {
+      const u = new SpeechSynthesisUtterance("Hands free alley audio cues enabled.");
+      window.speechSynthesis.speak(u);
+    }
+  }
+  function speakCue(throwObj) {
+    if (!VOICE_ON || !window.speechSynthesis || !throwObj) return;
+    try {
+      window.speechSynthesis.cancel();
+      const parts = [throwObj.cue ? throwObj.cue.headline : ""];
+      if (throwObj.timing && throwObj.timing.timing_status) parts.push("Timing " + throwObj.timing.timing_status.toLowerCase() + ".");
+      if (throwObj.ball && throwObj.ball.tracked) parts.push("Board " + Math.round(throwObj.ball.arrow_board) + ".");
+      if (throwObj.pins && throwObj.pins.counted && throwObj.pins.spare_tip) parts.push(throwObj.pins.spare_tip);
+      window.speechSynthesis.speak(new SpeechSynthesisUtterance(parts.filter(Boolean).join(" ")));
+    } catch {}
+  }
 
   function syncProfileUI() {
     ["1h_straight", "1h_hook", "2h"].forEach(s => {
@@ -406,7 +490,24 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ style: BOWLER_STYLE, hand: BOWLER_HAND }),
     }).catch(() => {});
-    // Sync style & handedness live into embedded 3D frames!
+
+    // Live re-grade the currently displayed throw under the new Style & Hand!
+    if (HISTORY.length && HISTORY[CI] && HISTORY[CI].throws && HISTORY[CI].throws.length) {
+      const c = HISTORY[CI], t = c.throws[Math.min(TI, c.throws.length - 1)];
+      try {
+        const r = await fetch("/api/regrade", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ clip_id: c.clip_id, throw_num: t.throw_num, style: BOWLER_STYLE, hand: BOWLER_HAND }),
+        });
+        if (r.ok) {
+          const data = await r.json();
+          if (data.throw) { c.throws[Math.min(TI, c.throws.length - 1)] = data.throw; draw(); }
+        }
+      } catch {}
+    }
+
+    updateSpareCalc();
     [document.getElementById("simFullFrame"), document.querySelector(".inline-3d")].forEach(f => {
       try {
         if (f && f.contentWindow) {
@@ -417,9 +518,10 @@
     });
   }
 
-  function sim3dUrl(poseUrl) {
+  function sim3dUrl(poseUrl, sparePins = "") {
     let u = `/3d/?embed=1&style=${encodeURIComponent(BOWLER_STYLE)}&hand=${encodeURIComponent(BOWLER_HAND)}`;
     if (poseUrl) u += "&real=" + encodeURIComponent(poseUrl);
+    if (sparePins) u += "&spare=" + encodeURIComponent(sparePins);
     return u;
   }
 
@@ -435,12 +537,77 @@
     }
   }
 
+  async function refreshAnalytics() {
+    try {
+      ANALYTICS = await (await fetch("/api/analytics")).json();
+      drawAnalytics();
+    } catch {}
+  }
+
+  function drawAnalytics() {
+    const el = document.getElementById("analyticsStrip");
+    if (!ANALYTICS || ANALYTICS.total_throws < 1) { el.innerHTML = ""; return; }
+    const a = ANALYTICS;
+    const repCol = a.repeatability_score == null ? "YELLOW" : (a.repeatability_score >= 78 ? "GREEN" : (a.repeatability_score >= 58 ? "YELLOW" : "RED"));
+    el.innerHTML = `
+      <div class="analytics-bar">
+        <div class="an-kpis">
+          <div class="an-kpi"><span class="an-k">Repeatability</span><span class="an-v ${repCol}">${a.repeatability_score != null ? a.repeatability_score + "/100" : "Need 2+"}</span></div>
+          <div class="an-kpi"><span class="an-k">Arrow Spread</span><span class="an-v">${a.sigma_arrow_bd != null ? "±" + a.sigma_arrow_bd + " bd" : "—"}</span></div>
+          <div class="an-kpi"><span class="an-k">Approach Drift</span><span class="an-v">${a.sigma_drift_bd != null ? "±" + a.sigma_drift_bd + " bd" : (a.avg_drift_bd ? a.avg_drift_bd + " bd" : "—")}</span></div>
+          <div class="an-kpi"><span class="an-k">Timing On-Time</span><span class="an-v ${a.on_time_pct >= 70 ? "GREEN" : "YELLOW"}">${a.on_time_pct != null ? a.on_time_pct + "%" : "—"}</span></div>
+        </div>
+        <div class="an-drill">
+          <strong style="color:#38BDF8;">🎯 ${esc(a.recommended_drill.name)}:</strong> ${esc(a.recommended_drill.goal)}
+        </div>
+      </div>`;
+  }
+
+  function toggleSparePin(pinNum) {
+    if (SPARE_PINS.has(pinNum)) SPARE_PINS.delete(pinNum); else SPARE_PINS.add(pinNum);
+    document.querySelectorAll("#pinTri .pdot").forEach(b => {
+      const n = Number(b.getAttribute("data-pin"));
+      b.classList.toggle("up", SPARE_PINS.has(n));
+    });
+    updateSpareCalc();
+  }
+
+  async function updateSpareCalc() {
+    const out = document.getElementById("spareResult");
+    if (!out) return;
+    const arr = Array.from(SPARE_PINS).sort((a, b) => a - b);
+    if (!arr.length) { out.textContent = "Tap any standing pin(s) above."; return; }
+    try {
+      const p = await (await fetch(`/api/spare-plan?pins=${arr.join(",")}&style=${encodeURIComponent(BOWLER_STYLE)}&hand=${encodeURIComponent(BOWLER_HAND)}`)).json();
+      const driftTxt = p.drift_adjusted_boards ? ` (drift-adjusted ${p.drift_adjusted_boards > 0 ? "+" : ""}${p.drift_adjusted_boards} bd)` : "";
+      out.innerHTML = `
+        <div style="font-weight:800; color:#22D3EE; margin-bottom:4px;">${esc(p.system)}</div>
+        <div>Stand: <strong style="color:#86EFAC;">Board ${esc(p.stand_board)}</strong>${esc(driftTxt)} → Roll over <strong style="color:#F472B6;">Board ${esc(p.target_arrow_board)}</strong> → Hit <strong>Pin ${esc(p.key_pin)}</strong></div>
+        <div style="color:var(--muted); font-size:12px; margin-top:4px;">${esc(p.cue)}</div>
+        ${p.warning ? `<div style="color:#FBBF24; font-size:12px; margin-top:4px;">⚠ ${esc(p.warning)}</div>` : ""}
+        <button class="btn active" style="margin-top:8px;" onclick="showSpareIn3D('${arr.join(",")}')">🎯 Show 3D Laser Sightline</button>
+      `;
+    } catch {}
+  }
+
+  function showSpareIn3D(pinsCsv) {
+    document.getElementById("simFullFrame").src = sim3dUrl("", pinsCsv);
+    switchPage("3d");
+  }
+
   async function boot() {
     syncProfileUI();
+    syncVoiceUI();
+    updateSpareCalc();
     fetch("/api/chat/config").then(r => r.ok ? r.json() : null).then(cfg => {
       const sel = document.getElementById("chatModel");
       if (cfg && cfg.models && cfg.models.length && sel) {
-        sel.innerHTML = cfg.models.map(m => `<option value="${m.id}">${m.label}</option>`).join("");
+        sel.innerHTML = "";
+        cfg.models.forEach(m => {
+          const opt = document.createElement("option");
+          opt.value = m.id; opt.textContent = m.label;
+          sel.appendChild(opt);
+        });
       }
     }).catch(() => {});
     const d = await (await fetch("/api/state")).json();
@@ -448,27 +615,34 @@
       fetch("/api/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ style: BOWLER_STYLE, hand: BOWLER_HAND }) }).catch(() => {});
     }
     HISTORY = d.history || [];
+    ANALYTICS = d.analytics || null;
     onStatus(d.status);
     draw();
+    drawAnalytics();
     const es = new EventSource("/api/events");
     es.addEventListener("status", (e) => onStatus(JSON.parse(e.data)));
     es.addEventListener("result", (e) => {
-      HISTORY.unshift(JSON.parse(e.data));
+      const res = JSON.parse(e.data);
+      HISTORY.unshift(res);
       CI = 0; TI = 0;
       draw();
+      refreshAnalytics();
+      if (res.throws && res.throws[0]) speakCue(res.throws[0]);
     });
   }
 
   let LIVE_STEPS = [];
   function onStatus(st) {
     document.getElementById("dot").className = "dot" + (st.busy ? " busy" : "");
-    document.getElementById("statusTxt").textContent = st.busy ? "Thinking..." : "Ready";
+    document.getElementById("statusTxt").textContent = st.busy ? "Analyzing..." : (st.progress < 0 ? "Error" : "Ready");
     const pw = document.getElementById("prog");
     const logEl = document.getElementById("liveLog");
     if (st.busy) {
+      if (HIDE_TIMER) { clearTimeout(HIDE_TIMER); HIDE_TIMER = null; }
       pw.classList.add("show");
       document.getElementById("progMsg").textContent = st.stage;
       document.getElementById("progFill").style.width = Math.max(8, st.progress || 10) + "%";
+      document.getElementById("progFill").style.background = "";
       if (!T_INT) {
         LIVE_STEPS = [];
         T_START = st.started_at ? st.started_at * 1000 : Date.now();
@@ -479,14 +653,20 @@
       const elap = ((Date.now() - T_START) / 1000).toFixed(1) + "s";
       if (!LIVE_STEPS.length || LIVE_STEPS[LIVE_STEPS.length - 1].msg !== st.stage) {
         LIVE_STEPS.push({ t: elap, msg: st.stage });
-        logEl.innerHTML = LIVE_STEPS.map(x => `<div>▸ [${x.t}] ${x.msg}</div>`).join("");
+        logEl.innerHTML = LIVE_STEPS.map(x => `<div>▸ [${esc(x.t)}] ${esc(x.msg)}</div>`).join("");
       }
     } else {
       if (T_INT) { clearInterval(T_INT); T_INT = null; }
-      if (st.progress === 100) {
+      if (st.progress < 0) {
+        // Keep error clearly visible in red so user sees why processing failed!
+        pw.classList.add("show");
         document.getElementById("progMsg").textContent = st.stage;
         document.getElementById("progFill").style.width = "100%";
-        setTimeout(() => { pw.classList.remove("show"); LIVE_STEPS = []; logEl.innerHTML = ""; }, 2800);
+        document.getElementById("progFill").style.background = "#EF4444";
+      } else if (st.progress === 100) {
+        document.getElementById("progMsg").textContent = st.stage;
+        document.getElementById("progFill").style.width = "100%";
+        HIDE_TIMER = setTimeout(() => { pw.classList.remove("show"); LIVE_STEPS = []; logEl.innerHTML = ""; }, 2800);
       } else {
         pw.classList.remove("show");
       }
@@ -498,67 +678,73 @@
     drawHist();
   }
 
-  function drawMain() {
-    const el = document.getElementById("main");
-    if (!HISTORY.length || !HISTORY[CI] || !HISTORY[CI].throws.length) {
-      el.innerHTML = "";
-      return;
-    }
+  function currentClipAndThrow() {
+    if (!HISTORY.length || !HISTORY[CI] || !HISTORY[CI].throws || !HISTORY[CI].throws.length) return null;
     const c = HISTORY[CI];
     const t = c.throws[Math.min(TI, c.throws.length - 1)];
-    const m = t.metrics, a = t.audio || {}, g = t.grades || {};
-    const dip = Math.abs(m.shoulder_tilt_release_deg);
-    const dipSt = (g.shoulder_level && g.shoulder_level.status) || (dip <= 14 ? "GREEN" : (dip <= 20 ? "YELLOW" : "RED"));
+    return { c, t };
+  }
+
+  function drawMain() {
+    const el = document.getElementById("main");
+    const cur = currentClipAndThrow();
+    if (!cur) { el.innerHTML = ""; return; }
+    const { c, t } = cur;
+    const m = t.metrics, a = t.audio || {}, g = t.grades || {}, tm = t.timing || {}, rh = t.release_hand || {};
+    const tiltRaw = m.shoulder_tilt_release_deg;
+    const dipSt = (g.shoulder_level && g.shoulder_level.status) || (Math.abs(tiltRaw) <= 14 ? "GREEN" : "RED");
     const dipLbl = (g.shoulder_level && g.shoulder_level.label) || "Shoulder Dip";
 
-    const pDev = m.swing_plane_mean_abs_sw;
-    const pathSt = (g.swing_plane && g.swing_plane.status) || (pDev <= 0.22 ? "GREEN" : (pDev <= 0.36 ? "YELLOW" : "RED"));
+    const pathSt = (g.swing_plane && g.swing_plane.status) || "YELLOW";
     const pathTxt = pathSt === "GREEN" ? "ON SLOT" : (pathSt === "YELLOW" ? "SLIGHT DRIFT" : (m.swing_plane_direction || "OFF LINE").toUpperCase());
 
     const elDeg = m.elbow_angle_mean_deg;
-    const elSt = (g.elbow_pendulum && g.elbow_pendulum.status) || (elDeg >= 155 ? "GREEN" : (elDeg >= 142 ? "YELLOW" : "RED"));
+    const elSt = (g.elbow_pendulum && g.elbow_pendulum.status) || "YELLOW";
     const elLbl = (g.elbow_pendulum && g.elbow_pendulum.label) || "Arm Pendulum";
 
-    const ftH = m.follow_through_height_sw;
-    const ftTxt = ftH >= 0.05 ? "HIGH" : (ftH >= -0.10 ? "GOOD" : "LOW");
-    const ftSt = ftH >= -0.05 ? "GREEN" : "YELLOW";
-
-    const sndRaw = (a.release_sound_flag || "N/A").replace(/_/g, " ");
-    const sndSt = sndRaw.includes("SMOOTH") ? "GREEN" : (sndRaw.includes("LOUD") ? "RED" : "YELLOW");
-    const pinSub = a.pin_crash_detected ? (a.est_ball_speed_mph ? `PIN HIT • ~${a.est_ball_speed_mph} mph` : "PIN HIT!") : "No crash detected";
-
     const bInfo = t.ball || {};
-    const bTxt = bInfo.tracked ? `Board ${Math.round(bInfo.arrow_board)}` : "Tracking...";
-    const bSt = bInfo.tracked ? (Math.abs(bInfo.arrow_board - 15) <= 3.5 ? "GREEN" : "YELLOW") : "YELLOW";
-    const bSub = bInfo.tracked ? `${bInfo.arrow_label.split(" — ")[1] || bInfo.arrow_label} → Entry bd ${Math.round(bInfo.entry_board)}` : "Needs clear post-release view";
+    const bTxt = bInfo.tracked ? `Board ${Math.round(bInfo.arrow_board)}` : "Not tracked";
+    const bSt = bInfo.tracked ? "GREEN" : "YELLOW";
+    const spdShow = bInfo.optical_speed_mph || a.est_ball_speed_mph;
+    const bSub = bInfo.tracked
+      ? `Entry bd ${Math.round(bInfo.entry_board)}` + (bInfo.breakpoint_board != null ? ` • BP ${bInfo.breakpoint_board}@${bInfo.breakpoint_ft}ft` : "") + (spdShow ? ` • ${spdShow} mph` : "")
+      : "Keep ball clear after release";
+
+    const tmTxt = tm.timing_status || "—";
+    const tmSt = tm.timing_grade || "YELLOW";
+    const tmSub = tm.balance_status ? `Finish: ${tm.balance_status}` : (tm.approach_drift_boards != null ? `Drift ${tm.approach_drift_boards > 0 ? "+" : ""}${tm.approach_drift_boards} bd` : "Timing Spot");
+
+    const rhHtml = rh.available
+      ? `<div class="pill"><span class="pill-k">Release Hand</span><span class="pill-v ${esc(rh.grade)}" style="font-size:14px;">${esc(rh.hand_position)}</span><span class="pill-s">Cup ${esc(rh.wrist_cup_deg)}° • Axis ~${esc(rh.axis_rotation_deg)}°</span></div>`
+      : "";
 
     const thinkArr = (t.cue && t.cue.thinking) ? t.cue.thinking : [];
     const icMap = { ok: "✓", warn: "!", bad: "✗", decision: "→" };
     const thinkHtml = thinkArr.length ? `
       <div class="think-box">
         <div class="think-head">
-          <span>AI Coach Reasoning (Step-by-Step)</span>
-          <span style="color:var(--muted); font-weight:600;">${c.video_resolution || ""} • ${c.elapsed_s}s</span>
+          <span>AI Coach Reasoning (${esc((t.cue && t.cue.style_label) || t.style || "1H Straight")} • ${esc((t.hand || "right").toUpperCase())})</span>
+          <span style="color:var(--muted); font-weight:600;">Score ${esc(t.overall_score)}/100 • ${esc(c.video_resolution || "")} • ${esc(c.elapsed_s)}s</span>
         </div>
         <ul class="think-list">
           ${thinkArr.map(s => `
             <li class="think-item">
-              <span class="think-ic ${s.status}">${icMap[s.status] || "•"}</span>
-              <div><span class="think-step">${s.step}:</span>${s.text}</div>
+              <span class="think-ic ${esc(s.status)}">${icMap[s.status] || "•"}</span>
+              <div><span class="think-step">${esc(s.step)}:</span>${esc(s.text)}</div>
             </li>
           `).join("")}
         </ul>
         <div class="chips-row">
-          ${(t.cue.what_worked || []).map(w => `<span class="chip-good">✓ ${w}</span>`).join("")}
-          ${(t.cue.what_to_fix || []).map(f => `<span class="chip-fix">Fix: ${f}</span>`).join("")}
+          ${(t.cue.what_worked || []).map(w => `<span class="chip-good">✓ ${esc(w)}</span>`).join("")}
+          ${(t.cue.what_to_fix || []).map(f => `<span class="chip-fix">Fix: ${esc(f)}</span>`).join("")}
         </div>
         ${(t.cue.phases && t.cue.phases.length) ? `
           <div class="phase-strip">
             ${t.cue.phases.map(ph => `
               <div class="pcell">
-                <div class="pcell-n">${ph.phase.replace("BACKSWING PEAK","BACKSWING").replace("FOLLOW-THROUGH","FOLLOW")}</div>
-                <div class="pcell-v">${ph.elbow_deg}° • ${ph.tilt_deg > 0 ? "+" : ""}${ph.tilt_deg}°</div>
-                <div style="font-size:10.5px; color:var(--muted);">drift ${ph.plane_sw > 0 ? "+" : ""}${ph.plane_sw}</div>
+                <div class="pcell-n">${esc(ph.phase.replace("BACKSWING PEAK","BACKSWING").replace("FOLLOW-THROUGH","FOLLOW"))}</div>
+                <div class="pcell-v">${esc(ph.elbow_deg)}° • ${ph.tilt_deg > 0 ? "+" : ""}${esc(ph.tilt_deg)}°</div>
+                <div style="font-size:10.5px; color:var(--muted);">drift ${ph.plane_sw > 0 ? "+" : ""}${esc(ph.plane_sw)}</div>
               </div>
             `).join("")}
           </div>` : ""}
@@ -575,23 +761,25 @@
         <div class="cue-top">
           <div>
             <div class="cue-label">
-              ${t.cue.shot_type ? `<span style="color:${t.cue.shot_type.mode.startsWith('DRILL') ? '#60A5FA' : '#22C55E'}; margin-right:8px;">● ${t.cue.shot_type.label}</span>` : ""}
-              NEXT THROW FIX • DONE IN ${c.elapsed_s}s
+              ${t.cue.shot_type ? `<span style="color:${t.cue.shot_type.mode.startsWith('DRILL') ? '#60A5FA' : '#22C55E'}; margin-right:8px;">● ${esc(t.cue.shot_type.label)}</span>` : ""}
+              NEXT THROW FIX • ${esc(c.filename)} • ${esc(c.elapsed_s)}s
             </div>
-            <div class="cue-title">${t.cue.headline}</div>
-            <div class="cue-desc">${t.cue.detail}</div>
+            <div class="cue-title">${esc(t.cue.headline)}</div>
+            <div class="cue-desc">${esc(t.cue.detail)}</div>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button class="btn" style="border-color:#22C55E; color:#86EFAC;" onclick="openIn3DTab('${t.files.pose3d || ""}')">🧊 View in 3D vs Ghost</button>
-            <button class="btn" id="copyBtn" onclick="copyAsk('${c.clip_id}', ${t.throw_num})">Copy AI Prompt</button>
+            <button class="btn ${t.starred ? "active" : ""}" id="starBtn" onclick="toggleStarCurrent()" title="Save as your Personal Best reference for Best-vs-Latest 3D Ghost!">${t.starred ? "⭐ Best Ref" : "☆ Set as Best"}</button>
+            <button class="btn" style="border-color:#22C55E; color:#86EFAC;" onclick="openCurrentIn3D()">🧊 3D vs Ghost</button>
+            <button class="btn" id="copyBtn" onclick="copyCurrentAsk()">Copy Prompt</button>
           </div>
         </div>
         <div class="pills">
-          <div class="pill"><span class="pill-k">${dipLbl}</span><span class="pill-v ${dipSt}">${dip.toFixed(1)}°</span><span class="pill-s">${(g.shoulder_level && g.shoulder_level.note) ? g.shoulder_level.note.slice(0, 28) : "At release"}</span></div>
-          <div class="pill"><span class="pill-k">Swing Path</span><span class="pill-v ${pathSt}">${pathTxt}</span><span class="pill-s">Peak: ${m.swing_plane_worst_signed_sw > 0 ? "+" : ""}${m.swing_plane_worst_signed_sw} sw</span></div>
-          <div class="pill"><span class="pill-k">${elLbl}</span><span class="pill-v ${elSt}">${elDeg.toFixed(0)}°</span><span class="pill-s">Min: ${m.elbow_angle_min_deg.toFixed(0)}°</span></div>
-          <div class="pill"><span class="pill-k">Arrow Crossed</span><span class="pill-v ${bSt}">${bTxt}</span><span class="pill-s">${bSub}</span></div>
-          <div class="pill"><span class="pill-k">Release Audio</span><span class="pill-v ${sndSt}" style="font-size:15px;">${sndRaw}</span><span class="pill-s">${pinSub}</span></div>
+          <div class="pill"><span class="pill-k">${esc(dipLbl)}</span><span class="pill-v ${esc(dipSt)}">${tiltRaw >= 0 ? "+" : ""}${tiltRaw.toFixed(1)}°</span><span class="pill-s">${esc((g.shoulder_level && g.shoulder_level.note) ? g.shoulder_level.note.slice(0, 30) : "At release")}</span></div>
+          <div class="pill"><span class="pill-k">Swing Slot</span><span class="pill-v ${esc(pathSt)}">${esc(pathTxt)}</span><span class="pill-s">Peak: ${m.swing_plane_worst_signed_sw > 0 ? "+" : ""}${esc(m.swing_plane_worst_signed_sw)} sw</span></div>
+          <div class="pill"><span class="pill-k">${esc(elLbl)}</span><span class="pill-v ${esc(elSt)}">${elDeg.toFixed(0)}°</span><span class="pill-s">3D Elbow (Min ${m.elbow_angle_min_deg.toFixed(0)}°)</span></div>
+          <div class="pill"><span class="pill-k">Arrow & Ball</span><span class="pill-v ${esc(bSt)}">${esc(bTxt)}</span><span class="pill-s">${esc(bSub)}</span></div>
+          <div class="pill"><span class="pill-k">Timing Spot</span><span class="pill-v ${esc(tmSt)}" style="font-size:15px;">${esc(tmTxt)}</span><span class="pill-s">${esc(tmSub)}</span></div>
+          ${rhHtml}
         </div>
         ${thinkHtml}
       </div>
@@ -604,35 +792,36 @@
               <button class="btn ${REPLAY_MODE === "3d" ? "active" : ""}" onclick="REPLAY_MODE='3d';drawMain()">🧊 3D vs Ghost</button>
             </div>
             ${REPLAY_MODE === "2d" ? `
-              <div class="btn-row">
-                ${[0.25, 0.5, 1.0].map(sp => `<button class="btn ${SPEED === sp ? "active" : ""}" onclick="setSp(${sp})">${sp}x</button>`).join("")}
-              </div>` : `<button class="btn" onclick="openIn3DTab('${t.files.pose3d || ""}')">↗ Fullscreen 3D</button>`}
+              <div class="btn-row" id="spBtns">
+                ${[0.25, 0.5, 1.0].map(sp => `<button class="btn ${SPEED === sp ? "active" : ""}" data-sp="${sp}" onclick="setSp(${sp})">${sp}x</button>`).join("")}
+              </div>` : `<button class="btn" onclick="openCurrentIn3D()">↗ Fullscreen 3D</button>`}
           </div>
           ${REPLAY_MODE === "2d"
-            ? `<video id="vid" src="${t.files.replay}" controls autoplay loop muted playsinline></video>`
-            : `<iframe class="inline-3d" src="${sim3dUrl(t.files.pose3d || "")}"></iframe>`}
+            ? `<video id="vid" src="${esc(t.files.replay)}" controls autoplay loop muted playsinline></video>`
+            : `<iframe class="inline-3d" src="${esc(sim3dUrl(t.files.pose3d || ""))}"></iframe>`}
         </div>
 
         <div class="box">
           ${(t.pins && t.pins.counted) ? `
             <div class="pin-banner">
               <div class="pin-banner-top">
-                <span>🎳 Pin Counter: <span class="${t.pins.pins_after === 0 ? "GREEN" : "YELLOW"}">${t.pins.result_label}</span></span>
-                <span style="font-size:11.5px; color:var(--muted);">Leave: ${t.pins.leave_side}</span>
+                <span>🎳 Pin Counter: <span class="${t.pins.pins_after === 0 ? "GREEN" : "YELLOW"}">${esc(t.pins.result_label)}</span></span>
+                <span style="font-size:11.5px; color:var(--muted);">Leave: ${esc(t.pins.leave_side)}</span>
               </div>
-              ${t.files.pindeck ? `<img class="zoom-img" src="${t.files.pindeck}" onclick="zoom(this.src)" />` : ""}
-              <div class="pin-tip">💡 ${t.pins.spare_tip}</div>
+              ${t.files.pindeck ? `<img class="zoom-img" src="${esc(t.files.pindeck)}" onclick="zoom(this.src)" />` : ""}
+              <div class="pin-tip">💡 ${esc(t.pins.spare_tip)}</div>
+              ${(t.pins.est_pins_left && t.pins.est_pins_left.length) ? `<button class="btn" style="align-self:flex-start; font-size:11.5px;" onclick="showSpareIn3D('${t.pins.est_pins_left.join(",")}')">🎯 View 3D Spare Sightline</button>` : ""}
             </div>` : ""}
 
           <div class="box-head">
             <h3>Hand Release Zoom (±100ms)</h3>
             <span style="font-size:12px; color:var(--muted);">Click to enlarge</span>
           </div>
-          <img class="zoom-img" src="${t.files.hand_zoom}" onclick="zoom(this.src)" />
+          <img class="zoom-img" src="${esc(t.files.hand_zoom)}" onclick="zoom(this.src)" />
 
           <details style="margin:6px 0 0; padding:10px 12px;">
             <summary>Show 6-Phase Breakdown Sheet ▾</summary>
-            <img class="zoom-img" style="margin-top:10px;" src="${t.files.contact_sheet}" onclick="zoom(this.src)" />
+            <img class="zoom-img" style="margin-top:10px;" src="${esc(t.files.contact_sheet)}" onclick="zoom(this.src)" />
           </details>
         </div>
       </div>
@@ -646,31 +835,63 @@
     HISTORY.forEach((c, ci) => (c.throws || []).forEach((t, ti) => all.push({ c, ci, t, ti })));
     document.getElementById("histSummary").textContent = `Session Throws (${all.length})`;
     document.getElementById("hist").innerHTML = all.map(x => {
-      const dip = Math.abs(x.t.metrics.shoulder_tilt_release_deg).toFixed(1);
-      const col = dip <= 14 ? "GREEN" : (dip <= 20 ? "YELLOW" : "RED");
+      const tilt = x.t.metrics.shoulder_tilt_release_deg;
+      const col = (x.t.grades && x.t.grades.shoulder_level && x.t.grades.shoulder_level.status) || "YELLOW";
       return `
         <div class="hcard ${x.ci === CI && x.ti === TI ? "active" : ""}" onclick="CI=${x.ci};TI=${x.ti};draw()">
-          <div class="hcard-t">${x.c.analyzed_at} • Throw #${x.t.throw_num}</div>
-          <div class="hcard-v ${col}">${dip}° dip • ${x.t.metrics.elbow_angle_mean_deg.toFixed(0)}°</div>
+          <div class="hcard-t">${x.t.starred ? "⭐ " : ""}${esc(x.c.analyzed_at)} • #${esc(x.t.throw_num)}</div>
+          <div class="hcard-v ${esc(col)}">${tilt >= 0 ? "+" : ""}${tilt.toFixed(1)}° • ${x.t.metrics.elbow_angle_mean_deg.toFixed(0)}°</div>
         </div>`;
     }).join("");
   }
 
-  function openIn3DTab(poseUrl) {
+  function openCurrentIn3D() {
+    const cur = currentClipAndThrow();
+    const poseUrl = cur && cur.t.files ? (cur.t.files.pose3d || "") : "";
     document.getElementById("simFullFrame").src = sim3dUrl(poseUrl);
     switchPage("3d");
   }
-  function setSp(sp) { SPEED = sp; const v = document.getElementById("vid"); if (v) v.playbackRate = sp; drawMain(); }
+  async function toggleStarCurrent() {
+    const cur = currentClipAndThrow();
+    if (!cur) return;
+    const next = !cur.t.starred;
+    const r = await fetch("/api/star", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clip_id: cur.c.clip_id, throw_num: cur.t.throw_num, starred: next }),
+    });
+    if (r.ok) { cur.t.starred = next; draw(); }
+  }
+  // In-place speed toggle (NEVER resets <video> playback to 0s!)
+  function setSp(sp) {
+    SPEED = sp;
+    const v = document.getElementById("vid");
+    if (v) v.playbackRate = sp;
+    document.querySelectorAll("#spBtns button").forEach(b => b.classList.toggle("active", Number(b.getAttribute("data-sp")) === sp));
+  }
   function zoom(src) { document.getElementById("lbImg").src = src; document.getElementById("lb").classList.add("open"); }
-  function copyAsk(cid, tn) {
-    navigator.clipboard.writeText(`Analyze output/live_sessions/${cid} throw ${tn} (${BOWLER_STYLE}, ${BOWLER_HAND}-handed) and give me 1 focused fix!`);
+  function copyCurrentAsk() {
+    const cur = currentClipAndThrow();
+    if (!cur) return;
+    navigator.clipboard.writeText(`Analyze output/live_sessions/${cur.c.clip_id} throw ${cur.t.throw_num} (${BOWLER_STYLE}, ${BOWLER_HAND}-handed) and give me 1 focused fix!`);
     const b = document.getElementById("copyBtn");
-    if (b) { b.textContent = "✓ Copied!"; setTimeout(() => b.textContent = "Copy AI Prompt", 2500); }
+    if (b) { b.textContent = "✓ Copied!"; setTimeout(() => b.textContent = "Copy Prompt", 2500); }
   }
   async function uploadFile(f) {
+    const picker = document.getElementById("picker");
     if (!f) return;
     const fd = new FormData(); fd.append("file", f);
-    await fetch(`/api/upload?style=${encodeURIComponent(BOWLER_STYLE)}&hand=${encodeURIComponent(BOWLER_HAND)}`, { method: "POST", body: fd });
+    try {
+      const r = await fetch(`/api/upload?style=${encodeURIComponent(BOWLER_STYLE)}&hand=${encodeURIComponent(BOWLER_HAND)}`, { method: "POST", body: fd });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({ detail: "Upload failed" }));
+        onStatus({ busy: false, progress: -1, stage: "Upload error: " + (err.detail || r.status) });
+      }
+    } catch (e) {
+      onStatus({ busy: false, progress: -1, stage: "Upload error: " + e });
+    } finally {
+      if (picker) picker.value = "";
+    }
   }
 
   const dz = document.getElementById("drop");

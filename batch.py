@@ -174,9 +174,12 @@ def run_batch(input_dir: Path, force_single: bool = False) -> Path:
     _render_session_progression(throws_flat, session_dir / "session_progression.png")
 
     latest_session = DEFAULT_OUTPUT / "LATEST_SESSION"
-    if latest_session.is_symlink() or latest_session.exists():
-        latest_session.unlink()
-    latest_session.symlink_to(session_dir.name)
+    try:
+        if latest_session.is_symlink() or latest_session.exists():
+            latest_session.unlink()
+        latest_session.symlink_to(session_dir.name)
+    except OSError:
+        pass
 
     print(f"\nBatch complete! Summary saved to: {session_dir / 'session_summary.json'}")
     if (session_dir / "session_progression.png").exists():

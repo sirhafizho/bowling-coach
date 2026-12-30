@@ -130,20 +130,18 @@ def _detect_phases(poses: list[FramePose], start: int, end: int, fps: float) -> 
     # Upward velocity after bottom of swing indicates release -> follow-through
     dy = np.gradient(w_y_sm) * fps
 
-    # Follow-through peak: highest wrist position in the second half of the throw
-    search_ft_lo = int(m * 0.35)
-    ft_local = search_ft_lo + int(np.argmax(w_y_sm[search_ft_lo:]))
+    # Anchor RELEASE first (prevents post-shot fist-pumps / towel wipes from hijacking FOLLOW-THROUGH!):
+    # Release occurs in the active throw region [20% .. 82%] as low wrist + fast upward inflection + high speed
+    rel_lo = max(2, int(m * 0.20))
+    rel_hi = min(m - 2, max(rel_lo + 1, int(m * 0.85)))
+    rel_window = np.arange(rel_lo, rel_hi + 1)
+    rel_score = (-w_y_sm[rel_window]) * 1.3 + np.clip(dy[rel_window], 0, 12) * 0.45 + w_spd_sm[rel_window] * 0.30
+    rel_local = int(rel_window[int(np.argmax(rel_score))])
 
-    # Release: bottom / fast upward inflection shortly before follow-through (0.12s - 0.85s before FT)
-    rel_lo = max(2, ft_local - int(round(fps * 0.85)))
-    rel_hi = max(rel_lo + 1, ft_local - int(round(fps * 0.10)))
-    # Score release by: low wrist + positive upward velocity + high wrist speed
-    rel_window = np.arange(rel_lo, min(rel_hi + 1, m))
-    if len(rel_window) == 0:
-        rel_local = max(2, ft_local - max(2, int(round(fps * 0.25))))
-    else:
-        rel_score = (-w_y_sm[rel_window]) * 1.4 + np.clip(dy[rel_window], 0, 10) * 0.35 + w_spd_sm[rel_window] * 0.25
-        rel_local = int(rel_window[int(np.argmax(rel_score))])
+    # Follow-through peak strictly within [rel + 0.10s .. rel + 0.85s] (immune to post-shot celebrations!)
+    ft_lo = min(m - 1, rel_local + max(2, int(round(fps * 0.10))))
+    ft_hi = min(m - 1, rel_local + max(3, int(round(fps * 0.85))))
+    ft_local = ft_lo + int(np.argmax(w_y_sm[ft_lo : ft_hi + 1])) if ft_hi > ft_lo else min(m - 1, rel_local + 2)
 
     # Backswing peak: local maximum of wrist_rel_y before release (0.25s - 1.3s before release)
     bs_lo = max(1, rel_local - int(round(fps * 1.35)))
@@ -217,10 +215,16 @@ def _grade_throw(
     # 3. Shoulder / Spine Tilt at Release
     rel_pose = poses[rel_idx] if poses[rel_idx].detected else valid_swing[-1]
 
-    # 4. Head Stability & Follow-Through
-    sw_med = float(np.median([p.shoulder_width_px for p in valid_all])) if valid_all else 100.0
-    head_ys = [p.head_y_px for p in valid_all]
-    head_bounce_sw = float((max(head_ys) - min(head_ys)) / max(sw_med, 1.0)) if head_ys else 0.0
+    # 4. Head Stability (detrended linear slope across delivery glide so athletic knee bend != "head bobbing"!)
+    sw_med = float(np.median([p.shoulder_width_px for p in valid_swing])) if valid_swing else 100.0
+    head_ys = np.array([p.head_y_px for p in valid_swing], dtype=np.float64)
+    if len(head_ys) >= 4:
+        xs_h = np.arange(len(head_ys), dtype=np.float64)
+        lin = np.poly1d(np.polyfit(xs_h, head_ys, 1))(xs_h)
+        resid_h = head_ys - lin
+        head_bounce_sw = float((resid_h.max() - resid_h.min()) / max(sw_med, 1.0))
+    else:
+        head_bounce_sw = 0.0
     hip_xs = [p.hip_center_x_px for p in valid_all]
     hip_drift_sw = float((max(hip_xs) - min(hip_xs)) / max(sw_med, 1.0)) if hip_xs else 0.0
     ft_pose = poses[ft_idx] if poses[ft_idx].detected else valid_swing[-1]

@@ -1,4 +1,4 @@
-"""Active-Lane OpenCV Pin-Deck Auto-Locator, Before/After Counter & Spare-Leave Detector."""
+"""Active-Lane OpenCV Pin-Deck Auto-Locator, Sweep-Bar-Safe Counter & Style-Aware Spare-Leave Detector."""
 
 from __future__ import annotations
 
@@ -9,19 +9,25 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
+from coaching_analytics import compute_spare_plan
 from pose_engine import FramePose
 from visualizer import _load_font
 
 
-def _bowler_mask_for_frame(shape_hw: tuple[int, int], pose: FramePose) -> np.ndarray:
-    """Binary mask (255 = unobstructed, 0 = covered by bowler body/legs)."""
+def _bowler_mask_for_frame(shape_hw: tuple[int, int], pose: FramePose, frame_bgr: Optional[np.ndarray] = None) -> np.ndarray:
+    """Binary mask (255 = unobstructed, 0 = covered by bowler body/legs or close-up dark lens block)."""
     h, w = shape_hw
     free = np.full((h, w), 255, dtype=np.uint8)
     if not pose.detected or not pose.landmarks_px:
+        # Guard against undetected bowler standing right in front of the lens (huge dark pants blob!)
+        if frame_bgr is not None:
+            v = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)[:, :, 2]
+            if float((v < 45).mean()) > 0.45:
+                return np.zeros((h, w), dtype=np.uint8)
         return free
     xs = [pt[0] for pt in pose.landmarks_px.values()]
     ys = [pt[1] for pt in pose.landmarks_px.values()]
-    pad = max(12.0, pose.shoulder_width_px * 0.25)
+    pad = max(14.0, pose.shoulder_width_px * 0.28)
     x0 = max(0, int(min(xs) - pad))
     x1 = min(w, int(max(xs) + pad))
     y0 = max(0, int(min(ys) - pad))
@@ -31,18 +37,20 @@ def _bowler_mask_for_frame(shape_hw: tuple[int, int], pose: FramePose) -> np.nda
 
 
 def _white_pin_mask(roi_bgr: np.ndarray) -> np.ndarray:
-    """Bright white standing pin pixels inside a dark pinsetter pit."""
+    """Bright white standing pin pixels inside a dark pinsetter pit (adapts to warm/dim alley lighting!)."""
     if roi_bgr.size == 0:
         return np.zeros((1, 1), dtype=np.uint8)
     hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
-    # Pins are bright low-saturation white (V > 175, S < 70)
-    m = np.where((hsv[:, :, 2] > 175) & (hsv[:, :, 1] < 70), 255, 0).astype(np.uint8)
+    v = hsv[:, :, 2]
+    s = hsv[:, :, 1]
+    # Adaptive brightness threshold handles both bright alleys and warm/cosmic lighting
+    v_thr = max(140.0, min(180.0, float(np.percentile(v, 78))))
+    m = np.where((v > v_thr) & (s < 85), 255, 0).astype(np.uint8)
     return cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
 
 
 def _stripe_transitions(white_bin: np.ndarray) -> int:
-    """Count horizontal dark->white->dark vertical pin-stripe transitions (real pin rack >= 3; shoe/wall == 1)."""
-    col_has_pin = white_bin.mean(axis=0) > 0.25
+    col_has_pin = white_bin.mean(axis=0) > 0.22
     transitions = 0
     in_w = False
     for v in col_has_pin:
@@ -54,6 +62,23 @@ def _stripe_transitions(white_bin: np.ndarray) -> int:
     return transitions
 
 
+def _is_sweep_bar_or_dark_pants(roi_bgr: np.ndarray) -> bool:
+    """Detect when dark bowler pants OR the black/grey pinsetter sweep rake covers the pin deck."""
+    if roi_bgr.size == 0:
+        return True
+    hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+    v = hsv[:, :, 2]
+    # Close-up black pants fill >70% of ROI with very dark pixels
+    if float((v < 45).mean()) > 0.68:
+        return True
+    # Pinsetter sweep bar drops as a uniform horizontal dark/grey bar across the middle/bottom of the pit
+    h = v.shape[0]
+    bot_band = v[int(h * 0.45) : int(h * 0.88), :]
+    if bot_band.size > 0 and float(bot_band.std()) < 16.0 and float(bot_band.mean()) < 95.0:
+        return True
+    return False
+
+
 def _locate_active_pin_pit(
     before_fr: np.ndarray,
     after_fr: np.ndarray,
@@ -63,24 +88,22 @@ def _locate_active_pin_pit(
     ball_entry_x: Optional[float] = None,
 ) -> Optional[tuple[int, int, int, int]]:
     """
-    Locate the SINGLE active bowling lane's dark pinsetter pit (x0, y0, x1, y1).
-    Strict optical signature that NEVER confuses shoes, pants, or neon signs with pins:
-      1) Strictly ABOVE the foul line (never down at ankle/shoe level!)
-      2) Unobstructed by bowler pose in BEFORE & AFTER
-      3) >= 3 distinct alternating vertical white-pin columns inside a dark pit ceiling (V < 95)
-      4) Strong BEFORE->AFTER pin-fall change (picks the bowler's active lane, NOT neighbor lanes!).
+    Locate ONLY the bowler's active single-lane dark pinsetter pit (x0, y0, x1, y1).
+    Tightly constrained horizontally around the active lane trapezoid / ball entry so neighbor-lane strikes
+    NEVER hijack a gutter ball, while still supporting 1-2 pin spare setups!
     """
     h, w = before_fr.shape[:2]
     yp = float(trapezoid["y_pins"])
     yf = float(trapezoid["y_foul"])
-    cx_lane = float(ball_entry_x) if ball_entry_x is not None else 0.5 * (trapezoid["left_pins"] + trapezoid["right_pins"])
+    lane_w = max(48.0, float(trapezoid["right_pins"] - trapezoid["left_pins"]))
+    cx_trap = 0.5 * (trapezoid["left_pins"] + trapezoid["right_pins"])
+    cx_lane = cx_trap if ball_entry_x is None else (0.75 * cx_trap + 0.25 * float(ball_entry_x))
 
-    # Strictly above the foul line (horizon band where pin decks live!)
     sy0 = max(int(h * 0.25), int(yp - h * 0.12))
-    sy1 = min(int(yf - h * 0.03), int(yp + h * 0.08))
-    sx0 = max(0, int(w * 0.12))
-    sx1 = min(w, int(w * 0.88))
-    if (sy1 - sy0) < 22 or (sx1 - sx0) < 60:
+    sy1 = min(int(yf - h * 0.03), int(yp + h * 0.07))
+    sx0 = max(0, int(cx_lane - lane_w * 1.25))
+    sx1 = min(w, int(cx_lane + lane_w * 1.25))
+    if (sy1 - sy0) < 22 or (sx1 - sx0) < 50:
         return None
 
     b_sub = before_fr[sy0:sy1, sx0:sx1]
@@ -92,14 +115,13 @@ def _locate_active_pin_pit(
 
     dark_b = ((hsv_b[:, :, 2] < 95) & (hsv_b[:, :, 1] < 120)).astype(np.float32)
     dark_a = ((hsv_a[:, :, 2] < 95) & (hsv_a[:, :, 1] < 120)).astype(np.float32)
-    white_b = ((hsv_b[:, :, 2] > 175) & (hsv_b[:, :, 1] < 70)).astype(np.float32)
-    white_a = ((hsv_a[:, :, 2] > 175) & (hsv_a[:, :, 1] < 70)).astype(np.float32)
+    white_b = ((hsv_b[:, :, 2] > 160) & (hsv_b[:, :, 1] < 80)).astype(np.float32)
+    white_a = ((hsv_a[:, :, 2] > 160) & (hsv_a[:, :, 1] < 80)).astype(np.float32)
 
     pin_fell = np.clip(white_b - white_a, 0.0, 1.0)
     pit_both = np.maximum(dark_b, dark_a)
 
-    # Single-lane pin-deck aspect ratio in behind-the-bowler perspective
-    box_w = max(56, min(int(w * 0.24), int((trapezoid["right_pins"] - trapezoid["left_pins"]) * 0.85)))
+    box_w = max(52, min(int(w * 0.24), int(lane_w * 0.90)))
     box_h = max(18, min(int(h * 0.055), int(box_w * 0.30)))
     sh, sw_b = b_sub.shape[:2]
     if box_h >= sh or box_w >= sw_b:
@@ -109,7 +131,6 @@ def _locate_active_pin_pit(
     best_box = None
     for y in range(0, sh - box_h, 3):
         for x in range(0, sw_b - box_w, 4):
-            # Must be mostly unobstructed by the bowler's body in BEFORE & AFTER!
             if float(fb_sub[y : y + box_h, x : x + box_w].mean()) < 0.65:
                 continue
             if float(fa_sub[y : y + box_h, x : x + box_w].mean()) < 0.65:
@@ -117,16 +138,24 @@ def _locate_active_pin_pit(
             wb_patch = white_b[y : y + box_h, x : x + box_w]
             w_b = float(wb_patch.mean())
             d_top = float(pit_both[y : y + max(4, box_h // 2), x : x + box_w].mean())
-            if d_top < 0.20 or w_b < 0.09 or w_b > 0.65:
+            # Real pinsetter pits are monochrome (dark pit + white pins -> low saturation); reject neon wall murals!
+            if float(hsv_b[y : y + box_h, x : x + box_w, 1].mean()) > 72.0:
                 continue
-            # Reject single solid white blobs (shoes, banners, signs): require >= 3 distinct vertical pin stripes!
+            if d_top < 0.22 or w_b < 0.025 or w_b > 0.65:
+                continue
             stripes = _stripe_transitions(wb_patch)
-            if stripes < 3:
+            # Reject solid white walls (stripes <= 1 with huge white area w_b > 0.18!);
+            # Allow true 1-pin spare (stripes == 1 & thin white pin w_b <= 0.14 & dark pit d_top >= 0.45)!
+            if stripes < 1:
+                continue
+            if stripes == 1 and (w_b > 0.14 or d_top < 0.45):
+                continue
+            if stripes == 2 and (w_b > 0.28 or d_top < 0.35):
                 continue
             fell = float(pin_fell[y : y + box_h, x : x + box_w].mean())
             bx_c = sx0 + x + box_w * 0.5
-            x_pen = abs(bx_c - cx_lane) / max(w * 0.35, 1.0)
-            score = fell * 7.5 + min(stripes, 7) * 0.55 + d_top * 2.0 + min(w_b, 0.38) * 1.4 - x_pen * 1.5
+            x_pen = abs(bx_c - cx_lane) / max(lane_w, 30.0)
+            score = fell * 6.0 + min(stripes, 7) * 0.50 + d_top * 2.4 + min(w_b, 0.38) * 1.4 - x_pen * 3.0
             if score > best_score:
                 best_score = score
                 best_box = (sx0 + x, sy0 + y, sx0 + x + box_w, sy0 + y + box_h)
@@ -135,14 +164,9 @@ def _locate_active_pin_pit(
 
 
 def _count_standing_pins(roi_bgr: np.ndarray) -> tuple[int, list[float]]:
-    """
-    Estimate standing white pins (0..10) & normalized horizontal positions inside a SINGLE-lane dark pit ROI.
-    Ignores bottom 15% of ROI so shiny maple wood reflections never count as pins.
-    """
     h, w = roi_bgr.shape[:2]
     if h < 8 or w < 16:
         return 0, []
-    # Crop out bottom reflection strip & extreme left/right lane-wall pillars
     crop = roi_bgr[int(h * 0.08) : int(h * 0.86), int(w * 0.06) : int(w * 0.94)]
     if crop.size == 0:
         return 0, []
@@ -150,9 +174,8 @@ def _count_standing_pins(roi_bgr: np.ndarray) -> tuple[int, list[float]]:
     wm = _white_pin_mask(crop)
     white_frac = float((wm > 0).mean())
 
-    # Vertical column projection: standing pins are tall white vertical stripes (>30% of pit height)
     col_proj = (wm > 0).mean(axis=0)
-    active = col_proj > 0.28
+    active = col_proj > 0.26
 
     xs_norm: list[float] = []
     in_seg = False
@@ -167,10 +190,9 @@ def _count_standing_pins(roi_bgr: np.ndarray) -> tuple[int, list[float]]:
                 xs_norm.append(((seg_s + seg_e) * 0.5) / cw)
             in_seg = False
 
-    if white_frac < 0.025 or not xs_norm:
+    if white_frac < 0.022 or not xs_norm:
         return 0, []
 
-    # Full 10-pin rack fills ~32-46% of single-lane pit crop with white pixels
     est = int(round(np.clip(white_frac / 0.038, 1, 10)))
     est = max(est, min(10, len(xs_norm)))
     return int(np.clip(est, 0, 10)), xs_norm
@@ -181,17 +203,11 @@ def _unobstructed_composite(
     poses: list[FramePose],
     indices: list[int],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Build a bowler-removed composite frame by taking per-pixel median ONLY over frames
-    where the bowler's pose box does not cover that pixel!
-    Returns (composite_bgr, ever_unobstructed_mask_255).
-    """
     h, w = frames[0].shape[:2]
-    stack = np.stack([frames[i] for i in indices], axis=0).astype(np.float32)  # (K, H, W, 3)
-    masks = np.stack([_bowler_mask_for_frame((h, w), poses[i]) > 0 for i in indices], axis=0)  # (K, H, W)
+    stack = np.stack([frames[i] for i in indices], axis=0).astype(np.float32)
+    masks = np.stack([_bowler_mask_for_frame((h, w), poses[i], frames[i]) > 0 for i in indices], axis=0)
     ever_free = masks.any(axis=0)
 
-    # Mask out bowler pixels as NaN, take median across unobstructed frames
     masked = np.where(masks[:, :, :, None], stack, np.nan)
     with np.errstate(all="ignore"):
         comp = np.nanmedian(masked, axis=0)
@@ -208,10 +224,12 @@ def analyze_pin_fall(
     trapezoid: Optional[dict],
     out_png: Optional[Path] = None,
     ball_entry_x: Optional[float] = None,
+    style: str = "1h_straight",
+    hand: str = "right",
 ) -> dict:
     """
-    Auto-locate the single active lane's pinsetter pit, build bowler-removed BEFORE & settled AFTER views,
-    count pins knocked down, classify remaining leave side, and generate a crisp zoomed PNG.
+    Auto-locate the single active lane's pinsetter pit, guard against sweep-bar false strikes,
+    count pins knocked down, estimate remaining pin leave side/IDs, and generate a style-aware spare tip!
     """
     n = len(frames)
     if n < 15 or not trapezoid:
@@ -219,13 +237,14 @@ def analyze_pin_fall(
 
     h, w = frames[0].shape[:2]
     after_lo = min(n - 1, release_idx + int(round(fps * 2.0)))
+    # Cap after_hi at +3.6s post-release so we inspect BEFORE the pinsetter sweep bar drops!
+    after_hi = min(n, release_idx + int(round(fps * 3.7)))
     if after_lo >= n - 2:
         return {"counted": False, "reason": "Clip ends before ball reaches pins"}
 
-    # Sample up to 10 BEFORE frames (from start through release + 0.3s) & 10 AFTER frames
     b_end = min(n, max(8, release_idx + int(fps * 0.3)))
     b_indices = sorted(set(np.linspace(0, b_end - 1, min(10, b_end)).astype(int).tolist()))
-    a_indices = sorted(set(np.linspace(after_lo, n - 1, min(10, n - after_lo)).astype(int).tolist()))
+    a_indices = sorted(set(np.linspace(after_lo, max(after_lo, after_hi - 1), min(10, max(1, after_hi - after_lo))).astype(int).tolist()))
 
     before_med, free_b = _unobstructed_composite(frames, poses, b_indices)
     after_med, free_a = _unobstructed_composite(frames, poses, a_indices)
@@ -234,91 +253,103 @@ def analyze_pin_fall(
     if box is None:
         return {
             "counted": False,
-            "reason": "Pin deck blocked by bowler or out of view — shift tripod slightly right next session!",
+            "reason": "Pin deck blocked by bowler or out of view — shift tripod slightly to throwing-arm side & chest height!",
         }
 
     x0, y0, x1, y1 = box
     box_area = max(1, (x1 - x0) * (y1 - y0))
 
     def _free_frac(fi: int) -> float:
-        m = _bowler_mask_for_frame((h, w), poses[fi])
+        m = _bowler_mask_for_frame((h, w), poses[fi], frames[fi])
         return float((m[y0:y1, x0:x1] > 0).sum()) / box_area
 
-    # Pick clearest unobstructed BEFORE frame (fallback to bowler-removed composite!)
-    pre_free = [fi for fi in range(0, b_end) if _free_frac(fi) > 0.85]
+    pre_free = [fi for fi in range(0, b_end) if _free_frac(fi) > 0.85 and not _is_sweep_bar_or_dark_pants(frames[fi][y0:y1, x0:x1])]
     if pre_free:
         best_b_fi = max(pre_free, key=lambda fi: _count_standing_pins(frames[fi][y0:y1, x0:x1])[0])
         roi_b = frames[best_b_fi][y0:y1, x0:x1]
     else:
         roi_b = before_med[y0:y1, x0:x1]
 
-    # Pick clearest settled AFTER frame (unobstructed post-impact frame, rejecting close-up dark pants!)
-    def _is_dark_pants(roi: np.ndarray) -> bool:
-        if roi.size == 0:
-            return True
-        v = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)[:, :, 2]
-        return float((v < 45).mean()) > 0.72
-
-    post_free = [fi for fi in range(after_lo, n) if _free_frac(fi) > 0.85 and not _is_dark_pants(frames[fi][y0:y1, x0:x1])]
+    # Pick settled AFTER frame strictly BEFORE sweep bar drops & avoiding dark pants!
+    # Use median-count frame (NOT min!) so a single transient dark occlusion never creates a fake STRIKE!
+    post_free = [
+        fi for fi in range(after_lo, after_hi)
+        if _free_frac(fi) > 0.85 and not _is_sweep_bar_or_dark_pants(frames[fi][y0:y1, x0:x1])
+    ]
     if post_free:
         mid_post = post_free[len(post_free) // 3 :] if len(post_free) >= 3 else post_free
-        best_a_fi = min(mid_post, key=lambda fi: _count_standing_pins(frames[fi][y0:y1, x0:x1])[0])
+        scored = sorted((_count_standing_pins(frames[fi][y0:y1, x0:x1])[0], fi) for fi in mid_post)
+        best_a_fi = scored[len(scored) // 2][1]
         roi_a = frames[best_a_fi][y0:y1, x0:x1]
-    elif not _is_dark_pants(after_med[y0:y1, x0:x1]):
+    elif not _is_sweep_bar_or_dark_pants(after_med[y0:y1, x0:x1]):
         roi_a = after_med[y0:y1, x0:x1]
     else:
         return {
             "counted": False,
-            "reason": "Bowler walked in front of pin deck right after release — shift tripod slightly right next session!",
+            "reason": "Pin deck occluded by bowler or pinsetter sweep bar after impact.",
         }
 
     pins_before, _ = _count_standing_pins(roi_b)
     pins_after, xs_a = _count_standing_pins(roi_a)
 
-    # Also compute pixel-level white-pin survival ratio inside the pit (catches strikes cleanly!)
+    # Shifted-tolerant white-pin survival ratio (dilate by 3px so minor handheld phone shake doesn't lose pins!)
     ch0, ch1 = int((y1 - y0) * 0.08), int((y1 - y0) * 0.86)
     cw0, cw1 = int((x1 - x0) * 0.06), int((x1 - x0) * 0.94)
-    wb = _white_pin_mask(roi_b[ch0:ch1, cw0:cw1]) > 0
-    wa = _white_pin_mask(roi_a[ch0:ch1, cw0:cw1]) > 0
-    if wb.sum() > 20:
-        survived = float((wb & wa).sum()) / float(wb.sum())
+    wb = _white_pin_mask(roi_b[ch0:ch1, cw0:cw1])
+    wa = _white_pin_mask(roi_a[ch0:ch1, cw0:cw1])
+    wb_dil = cv2.dilate(wb, np.ones((3, 5), np.uint8)) > 0
+    wa_b = wa > 0
+    if (wb > 0).sum() > 16:
+        survived = float((wb_dil & wa_b).sum()) / float((wb > 0).sum())
         if survived < 0.14:
             pins_after = 0
             xs_a = []
         else:
-            pins_after = min(pins_after, int(round(pins_before * survived)))
+            pins_after = min(pins_after, max(1, int(round(pins_before * min(1.0, survived)))))
 
     if pins_before == 0:
         pins_before = 10
     pins_after = int(np.clip(pins_after, 0, pins_before))
     knocked = max(0, pins_before - pins_after)
 
+    # Map remaining horizontal clusters -> approximate USBC pin IDs for the Style-Aware 3D Spare System!
+    est_pin_ids: list[int] = []
+    if pins_after > 0 and xs_a:
+        for xn in xs_a:
+            if xn < 0.24:
+                est_pin_ids.append(7)
+            elif xn < 0.40:
+                est_pin_ids.append(4)
+            elif xn < 0.60:
+                est_pin_ids.append(5 if pins_after <= 2 else 1)
+            elif xn < 0.76:
+                est_pin_ids.append(6)
+            else:
+                est_pin_ids.append(10)
+        est_pin_ids = sorted(set(est_pin_ids))
+
     if pins_before >= 8 and pins_after == 0:
         result_label = "STRIKE! (X)"
         spare_tip = "Clean strike — lock in this exact tempo & target arrow!"
         leave_side = "NONE"
+        spare_plan = None
     elif pins_before < 8 and pins_after == 0:
         result_label = "SPARE! (/)"
-        spare_tip = "Clutch spare pickup!"
+        spare_tip = "Clutch spare conversion!"
         leave_side = "NONE"
+        spare_plan = None
     else:
         result_label = f"{knocked} DOWN ({pins_after} left)"
         if xs_a:
             mean_x = float(np.mean(xs_a))
-            if mean_x < 0.38:
-                leave_side = "LEFT SIDE"
-                spare_tip = "Pin(s) left on LEFT → move feet 4–5 boards RIGHT, roll across middle arrow!"
-            elif mean_x > 0.62:
-                leave_side = "RIGHT SIDE"
-                spare_tip = "Pin(s) left on RIGHT → move feet 4–5 boards LEFT, roll across middle arrow!"
-            else:
-                leave_side = "CENTER"
-                spare_tip = "Pin(s) left in CENTER → stay on middle dot and roll straight over 4th arrow!"
+            leave_side = "LEFT SIDE" if mean_x < 0.38 else ("RIGHT SIDE" if mean_x > 0.62 else "CENTER")
+            spare_plan = compute_spare_plan(est_pin_ids or [5], style=style, hand=hand)
+            spare_tip = spare_plan["cue"]
         else:
             leave_side = "UNKNOWN"
-            spare_tip = "Aim straight across the middle arrow for the spare."
+            spare_plan = None
+            spare_tip = "Aim smoothly across your spare target arrow."
 
-    # Render crisp side-by-side BEFORE vs AFTER Single-Lane Pin-Deck Zoom PNG
     if out_png is not None:
         tw, th = 320, 128
         pad = 12
@@ -343,8 +374,10 @@ def analyze_pin_fall(
         "pins_before": pins_before,
         "pins_after": pins_after,
         "pins_knocked": knocked,
+        "est_pins_left": est_pin_ids,
         "result_label": result_label,
         "leave_side": leave_side,
         "spare_tip": spare_tip,
+        "spare_plan": spare_plan,
         "pit_box": [x0, y0, x1, y1],
     }

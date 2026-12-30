@@ -1,8 +1,9 @@
-"""FastAPI Live Bowling Coach Web UI (<12s local processing + Multi-Style CV + 3D Simulator + AI Coach)."""
+"""FastAPI Live Bowling Coach Web UI (<10s local CV + Multi-Style + Repeatability + 3D Spare System + AI Coach)."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import queue
@@ -14,6 +15,7 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
@@ -22,8 +24,9 @@ from pydantic import BaseModel
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
+from coaching_analytics import compute_session_analytics, compute_spare_plan
 from fast_pipeline import LIVE_OUTPUT, ROOT, analyze_video_fast
-from styles import PROFILES, normalize_hand, normalize_style
+from styles import PROFILES, grade_throw_for_style, normalize_hand, normalize_style
 
 
 def _load_dotenv(env_path: Path) -> None:
@@ -47,16 +50,37 @@ VIDEO_EXTS = {".mov", ".mp4", ".m4v"}
 INBOX_DIR = ROOT / "inbox"
 INBOX_DIR.mkdir(parents=True, exist_ok=True)
 LIVE_OUTPUT.mkdir(parents=True, exist_ok=True)
+LIVE_ROOT_RESOLVED = LIVE_OUTPUT.resolve()
+
+
+def _safe_clip_dir(clip_id: str) -> Path:
+    """Strictly validate clip_id is a single child directory inside LIVE_OUTPUT (blocks .., ., & prefix tricks!)."""
+    if not clip_id or clip_id in (".", "..") or "/" in clip_id or "\\" in clip_id or ".." in clip_id:
+        raise HTTPException(status_code=400, detail="Invalid clip_id")
+    target = (LIVE_OUTPUT / clip_id).resolve()
+    if target == LIVE_ROOT_RESOLVED or not target.is_relative_to(LIVE_ROOT_RESOLVED):
+        raise HTTPException(status_code=403, detail="Forbidden clip path")
+    return target
+
+
+def _safe_media_path(clip_id: str, filename: str) -> Path:
+    if not filename or filename in (".", "..") or "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    cdir = _safe_clip_dir(clip_id)
+    target = (cdir / filename).resolve()
+    if not target.is_relative_to(cdir) or target == cdir:
+        raise HTTPException(status_code=403, detail="Forbidden media path")
+    return target
+
 
 app = FastAPI(title="Bowling Coach AI")
 _sim_dir = ROOT / "3d-sim"
 if _sim_dir.exists():
     app.mount("/3d", StaticFiles(directory=str(_sim_dir), html=True), name="sim3d")
 
-# Shared live state (includes active bowler profile for uploads & AirDrop watcher)
 STATE: dict[str, Any] = {
     "busy": False,
-    "stage": "Ready — Drop a bowling clip or AirDrop to Downloads",
+    "stage": "Ready — Drop a bowling clip (or place in inbox/)",
     "progress": 0,
     "active_file": None,
     "watching": [],
@@ -115,7 +139,7 @@ def _worker_loop() -> None:
             _broadcast("status", dict(STATE))
         except Exception as exc:
             STATE["busy"] = False
-            STATE["progress"] = 0
+            STATE["progress"] = -1  # Negative progress signals visible error state in UI!
             STATE["stage"] = f"Error on {video_path.name}: {exc}"
             STATE["active_file"] = None
             _broadcast("status", dict(STATE))
@@ -173,18 +197,20 @@ def _start_watchers() -> Observer:
     watched = []
 
     obs.schedule(handler, str(INBOX_DIR), recursive=False)
-    watched.append(str(INBOX_DIR))
+    watched.append("inbox/")
 
-    dl = Path.home() / "Downloads"
-    if dl.exists():
-        try:
-            for existing in dl.iterdir():
-                if existing.suffix.lower() in VIDEO_EXTS:
-                    SEEN_FILES.add(str(existing.resolve()))
-            obs.schedule(handler, str(dl), recursive=False)
-            watched.append("~/Downloads (Auto-Watch)")
-        except PermissionError:
-            watched.append("inbox/ + Drag-and-Drop")
+    # Opt-in ~/Downloads auto-watch (set WATCH_DOWNLOADS=1 in .env for instant macOS AirDrop!)
+    if os.environ.get("WATCH_DOWNLOADS", "0").strip() == "1":
+        dl = Path.home() / "Downloads"
+        if dl.exists():
+            try:
+                for existing in dl.iterdir():
+                    if existing.suffix.lower() in VIDEO_EXTS:
+                        SEEN_FILES.add(str(existing.resolve()))
+                obs.schedule(handler, str(dl), recursive=False)
+                watched.append("~/Downloads (AirDrop)")
+            except PermissionError:
+                pass
 
     for existing in INBOX_DIR.iterdir():
         if existing.suffix.lower() in VIDEO_EXTS:
@@ -213,13 +239,46 @@ async def shutdown_event() -> None:
 
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
-    html_path = ROOT / "static" / "index.html"
-    return HTMLResponse(html_path.read_text(encoding="utf-8"))
+    return HTMLResponse((ROOT / "static" / "index.html").read_text(encoding="utf-8"))
 
 
 @app.get("/api/state")
 async def get_state() -> dict:
-    return {"status": STATE, "history": _load_history()}
+    hist = _load_history()
+    return {"status": STATE, "history": hist, "analytics": compute_session_analytics(hist)}
+
+
+@app.get("/api/analytics")
+async def get_analytics() -> dict:
+    """Sprint 2: Consistency & Repeatability Engine + 3D Multi-Throw Ribbon Bundle + Drill Recommender."""
+    return compute_session_analytics(_load_history())
+
+
+@app.get("/api/spare-plan")
+async def get_spare_plan(
+    pins: str = Query(default="10"),
+    style: str | None = Query(default=None),
+    hand: str | None = Query(default=None),
+    strike_stand: float = Query(default=20.0),
+    strike_arrow: float = Query(default=15.0),
+) -> dict:
+    """Sprint 2: Style-Aware 3D Spare Shooting System adjusted for bowler's measured personal drift!"""
+    pin_list = []
+    for tok in pins.replace(" ", ",").split(","):
+        tok = tok.strip()
+        if tok.isdigit() and 1 <= int(tok) <= 10:
+            pin_list.append(int(tok))
+    analytics = compute_session_analytics(_load_history())
+    st = normalize_style(style or STATE["profile"]["style"])
+    hd = normalize_hand(hand or STATE["profile"]["hand"])
+    return compute_spare_plan(
+        pins_left=pin_list,
+        style=st,
+        hand=hd,
+        strike_stand_board=strike_stand,
+        strike_arrow_board=strike_arrow,
+        personal_drift_boards=float(analytics.get("avg_drift_bd") or 0.0),
+    )
 
 
 class ProfilePayload(BaseModel):
@@ -237,15 +296,73 @@ async def set_profile(payload: ProfilePayload) -> dict:
     return {"profile": STATE["profile"]}
 
 
+class RegradePayload(BaseModel):
+    clip_id: str
+    throw_num: int
+    style: str
+    hand: str
+
+
+@app.post("/api/regrade")
+async def regrade_throw(payload: RegradePayload) -> dict:
+    """Live re-grade an existing throw when switching Style (1H Straight / 1H Hook / 2H) in the UI."""
+    cdir = _safe_clip_dir(payload.clip_id)
+    mpath = cdir / "metrics.json"
+    if not mpath.exists():
+        raise HTTPException(status_code=404, detail="Clip not found")
+    st = normalize_style(payload.style)
+    hd = normalize_hand(payload.hand)
+    data = json.loads(mpath.read_text(encoding="utf-8"))
+    updated = None
+    for t in data.get("throws", []):
+        if t.get("throw_num") == payload.throw_num:
+            grades, score = grade_throw_for_style(t.get("metrics") or {}, style=st, hand=hd)
+            t["style"] = st
+            t["hand"] = hd
+            t["grades"] = grades
+            t["overall_score"] = score
+            if "cue" in t and isinstance(t["cue"], dict):
+                t["cue"]["style"] = st
+                t["cue"]["hand"] = hd
+                t["cue"]["style_label"] = PROFILES[st].short_label
+            updated = t
+            break
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Throw not found")
+    mpath.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return {"throw": updated}
+
+
+class StarPayload(BaseModel):
+    clip_id: str
+    throw_num: int
+    starred: bool = True
+
+
+@app.post("/api/star")
+async def star_throw(payload: StarPayload) -> dict:
+    """Sprint 2: Star any throw as Personal Best Reference Throw for 'My Best vs. Latest' 3D Ghost!"""
+    cdir = _safe_clip_dir(payload.clip_id)
+    mpath = cdir / "metrics.json"
+    if not mpath.exists():
+        raise HTTPException(status_code=404, detail="Clip not found")
+    data = json.loads(mpath.read_text(encoding="utf-8"))
+    for t in data.get("throws", []):
+        if t.get("throw_num") == payload.throw_num:
+            t["starred"] = bool(payload.starred)
+    mpath.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return {"ok": True, "starred": bool(payload.starred)}
+
+
 @app.get("/api/3d-throws")
 async def list_3d_throws() -> list[dict]:
-    """Return any locally extracted 3D throws for the Three.js Real-vs-Ghost simulator."""
+    """Return locally extracted 3D throws (with starred Personal Best flags) for Three.js simulator."""
     out: list[dict] = []
     local_idx = ROOT / "3d-sim" / "real_throws" / "index.json"
     if local_idx.exists():
         try:
             for item in json.loads(local_idx.read_text(encoding="utf-8")):
-                out.append({**item, "url": f"/3d/real_throws/{item['id']}.json"})
+                out.append({**item, "url": f"/3d/real_throws/{item['id']}.json", "starred": bool(item.get("starred", False))})
         except Exception:
             pass
     for mpath in sorted(LIVE_OUTPUT.glob("*/metrics.json"), reverse=True):
@@ -255,11 +372,15 @@ async def list_3d_throws() -> list[dict]:
             for t in d.get("throws", []):
                 p3d = (t.get("files") or {}).get("pose3d")
                 if p3d:
+                    is_star = bool(t.get("starred", False))
                     out.append({
                         "id": f"{cid}_t{t['throw_num']}",
-                        "title": f"LIVE: {d['filename']} — Throw #{t['throw_num']}",
-                        "subtitle": f"Tilt {abs(t['metrics']['shoulder_tilt_release_deg']):.1f}° • {t['cue']['headline']}",
+                        "title": ("⭐ " if is_star else "") + f"LIVE: {d['filename']} — Throw #{t['throw_num']}",
+                        "subtitle": f"Tilt {t['metrics']['shoulder_tilt_release_deg']:+.1f}° • {t['cue']['headline']}",
                         "url": p3d,
+                        "starred": is_star,
+                        "style": t.get("style", "1h_straight"),
+                        "hand": t.get("hand", "right"),
                     })
         except Exception:
             continue
@@ -293,14 +414,17 @@ async def upload_video(
     style: str | None = Query(default=None),
     hand: str | None = Query(default=None),
 ) -> dict:
-    suffix = Path(file.filename or "clip.mov").suffix.lower()
+    raw_name = Path(file.filename or "clip.mov").name
+    suffix = Path(raw_name).suffix.lower()
     if suffix not in VIDEO_EXTS:
         raise HTTPException(status_code=400, detail="Please upload a .mov, .mp4, or .m4v video.")
     st = normalize_style(style or STATE["profile"]["style"])
     hd = normalize_hand(hand or STATE["profile"]["hand"])
     STATE["profile"] = {"style": st, "hand": hd}
 
-    safe_name = f"upload_{int(time.time())}_{Path(file.filename or 'clip.mov').name}"
+    # Sanitize filename to safe characters (prevents URL & shell issues while keeping readability)
+    clean_stem = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in Path(raw_name).stem).strip("._") or "clip"
+    safe_name = f"upload_{int(time.time())}_{clean_stem}{suffix}"
     dst = INBOX_DIR / safe_name
     SEEN_FILES.add(str(dst.resolve()))
     with dst.open("wb") as f:
@@ -318,7 +442,8 @@ class TagPayload(BaseModel):
 
 @app.post("/api/tag")
 async def tag_throw(payload: TagPayload) -> dict:
-    mpath = LIVE_OUTPUT / payload.clip_id / "metrics.json"
+    cdir = _safe_clip_dir(payload.clip_id)
+    mpath = cdir / "metrics.json"
     if not mpath.exists():
         raise HTTPException(status_code=404, detail="Clip not found")
     data = json.loads(mpath.read_text(encoding="utf-8"))
@@ -331,15 +456,14 @@ async def tag_throw(payload: TagPayload) -> dict:
 
 @app.delete("/api/clip/{clip_id}")
 async def delete_clip(clip_id: str) -> dict:
-    target = (LIVE_OUTPUT / clip_id).resolve()
-    if not str(target).startswith(str(LIVE_OUTPUT.resolve())) or not target.exists():
+    target = _safe_clip_dir(clip_id)
+    if not target.exists():
         raise HTTPException(status_code=404, detail="Clip not found")
     shutil.rmtree(target, ignore_errors=True)
     return {"deleted": clip_id}
 
 
 def _available_chat_models() -> list[dict[str, str]]:
-    """Build clean model list from env config (OpenAI-compatible, optional OpenCode CLI, or offline Ollama)."""
     models: list[dict[str, str]] = []
     raw_list = os.environ.get("BOWLING_COACH_MODELS", "").strip()
     if raw_list:
@@ -378,16 +502,46 @@ class ChatPayload(BaseModel):
     history: list[dict[str, str]] = []
 
 
-def _call_openai_compat(model: str, system_prompt: str, user_msg: str) -> str | None:
+def _resolve_attached_paths(attach_files: list[str]) -> list[Path]:
+    resolved: list[Path] = []
+    for rel in attach_files[:2]:
+        if not isinstance(rel, str) or not rel.startswith("/media/"):
+            continue
+        parts = rel[len("/media/"):].split("/", 1)
+        if len(parts) != 2:
+            continue
+        try:
+            fp = _safe_media_path(unquote(parts[0]), unquote(parts[1]))
+            if fp.exists() and fp.suffix.lower() in (".png", ".jpg", ".jpeg"):
+                resolved.append(fp)
+        except HTTPException:
+            continue
+    return resolved
+
+
+def _call_openai_compat(model: str, system_prompt: str, user_msg: str, img_paths: list[Path]) -> str | None:
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not api_key:
         return None
     base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    # Attach release zoom / pin deck images as vision content blocks when available!
+    user_content: Any = user_msg
+    if img_paths:
+        blocks: list[dict[str, Any]] = [{"type": "text", "text": user_msg}]
+        for fp in img_paths[:2]:
+            try:
+                b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
+                mime = "image/png" if fp.suffix.lower() == ".png" else "image/jpeg"
+                blocks.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+            except Exception:
+                pass
+        user_content = blocks
+
     body = json.dumps({
         "model": model or os.environ.get("BOWLING_COACH_MODEL", "gpt-4o-mini"),
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_msg},
+            {"role": "user", "content": user_content},
         ],
         "temperature": 0.4,
         "max_tokens": 450,
@@ -407,16 +561,21 @@ def _call_openai_compat(model: str, system_prompt: str, user_msg: str) -> str | 
 
 
 def _run_coach_chat(payload: ChatPayload) -> str:
-    # Optional user-supplied personal progress notes (gitignored locally)
+    # Strictly validate model against allowlist (blocks CLI flag injection completely!)
+    allowed_ids = {m["id"] for m in _available_chat_models()}
+    selected_model = (payload.model or "").strip()
+    if selected_model and (selected_model not in allowed_ids or selected_model.startswith("-")):
+        selected_model = next(iter(allowed_ids), "")
+
     notes_path = ROOT / "BOWLING_PROGRESS_LOG.md"
     notes_excerpt = notes_path.read_text(encoding="utf-8")[:1800] if notes_path.exists() else ""
-
     hist_txt = "\n".join(
         f"{m.get('role', 'user').upper()}: {m.get('text', '')}"
         for m in payload.history[-6:]
     )
     prof = STATE["profile"]
     prof_obj = PROFILES[prof["style"]]
+    img_paths = _resolve_attached_paths(payload.attach_files)
 
     system_prompt = (
         "You are an expert bowling biomechanics coach inside the Bowling Coach AI 2D/3D web app.\n"
@@ -430,37 +589,29 @@ def _run_coach_chat(payload: ChatPayload) -> str:
         + (f"--- RECENT CHAT ---\n{hist_txt}\n\n" if hist_txt else "")
     )
     full_prompt = system_prompt + f"USER QUESTION: {payload.message}"
-
-    selected_model = (payload.model or "").strip()
     backend = os.environ.get("BOWLING_COACH_BACKEND", "auto").strip().lower()
 
-    # 1. Explicit local Ollama model
     if selected_model.startswith("ollama:"):
-        oll_m = selected_model.split(":", 1)[1] or os.environ.get("OLLAMA_MODEL", "qwen3:1.7b")
-        ollama = shutil.which("ollama")
-        if ollama:
-            try:
-                res = subprocess.run([ollama, "run", oll_m, full_prompt], capture_output=True, text=True, timeout=50)
-                if res.stdout.strip():
-                    return res.stdout.strip()
-            except Exception:
-                pass
+        oll_m = selected_model.split(":", 1)[1]
+        if oll_m and not oll_m.startswith("-"):
+            ollama = shutil.which("ollama")
+            if ollama:
+                try:
+                    res = subprocess.run([ollama, "run", oll_m, full_prompt], capture_output=True, text=True, timeout=50)
+                    if res.stdout.strip():
+                        return res.stdout.strip()
+                except Exception:
+                    pass
 
-    # 2. Optional OpenCode CLI backend (when configured via env)
     if backend == "opencode" or (backend == "auto" and os.environ.get("OPENCODE_ENABLED") == "1"):
         oc = os.environ.get("OPENCODE_BIN") or shutil.which("opencode")
         if oc and Path(oc).exists():
-            oc_model = selected_model or os.environ.get("BOWLING_COACH_MODEL", "")
+            oc_model = selected_model if (selected_model and not selected_model.startswith("ollama:")) else os.environ.get("BOWLING_COACH_MODEL", "")
             cmd = [oc, "run", "--archived"]
-            if oc_model:
+            if oc_model and not oc_model.startswith("-"):
                 cmd.extend(["-m", oc_model])
-            for rel in payload.attach_files[:2]:
-                if rel.startswith("/media/"):
-                    parts = rel[len("/media/"):].split("/", 1)
-                    if len(parts) == 2:
-                        fp = (LIVE_OUTPUT / parts[0] / parts[1]).resolve()
-                        if str(fp).startswith(str(LIVE_OUTPUT.resolve())) and fp.exists():
-                            cmd.extend(["-f", str(fp)])
+            for fp in img_paths:
+                cmd.extend(["-f", str(fp)])
             cmd.append(full_prompt)
             try:
                 res = subprocess.run(cmd, capture_output=True, text=True, timeout=75)
@@ -470,22 +621,21 @@ def _run_coach_chat(payload: ChatPayload) -> str:
             except Exception:
                 pass
 
-    # 3. OpenAI-compatible API (OpenAI, OpenRouter, Gemini OpenAI endpoint, Groq, LM Studio)
-    oai_reply = _call_openai_compat(selected_model, system_prompt, payload.message)
+    oai_reply = _call_openai_compat(selected_model, system_prompt, payload.message, img_paths)
     if oai_reply:
         return oai_reply
 
-    # 4. Offline fallback via local Ollama
     ollama = shutil.which("ollama")
     if ollama:
         oll_m = os.environ.get("OLLAMA_MODEL", "qwen3:1.7b")
-        try:
-            res = subprocess.run([ollama, "run", oll_m, full_prompt], capture_output=True, text=True, timeout=50)
-            txt = (res.stdout or "").strip()
-            if txt:
-                return txt + "\n\n_(answered offline via local Ollama)_"
-        except Exception:
-            pass
+        if not oll_m.startswith("-"):
+            try:
+                res = subprocess.run([ollama, "run", oll_m, full_prompt], capture_output=True, text=True, timeout=50)
+                txt = (res.stdout or "").strip()
+                if txt:
+                    return txt + "\n\n_(answered offline via local Ollama)_"
+            except Exception:
+                pass
 
     return (
         "No AI backend configured yet. Set `OPENAI_API_KEY` in `.env` (works with OpenAI / OpenRouter / Gemini / Groq) "
@@ -501,8 +651,8 @@ async def chat_with_coach(payload: ChatPayload) -> dict:
 
 @app.get("/media/{clip_id}/{filename}")
 async def serve_media(clip_id: str, filename: str) -> FileResponse:
-    target = (LIVE_OUTPUT / clip_id / filename).resolve()
-    if not str(target).startswith(str(LIVE_OUTPUT.resolve())) or not target.exists():
+    target = _safe_media_path(unquote(clip_id), unquote(filename))
+    if not target.exists():
         raise HTTPException(status_code=404, detail="Media not found")
     return FileResponse(str(target))
 
@@ -522,9 +672,13 @@ if __name__ == "__main__":
     import uvicorn
 
     port = int(os.environ.get("PORT", "8765"))
+    host = os.environ.get("HOST", "127.0.0.1")
     ip = _lan_ip()
     print(f"\n  BOWLING COACH AI — LIVE WEB UI + 3D SIMULATOR")
     print(f"  Local URL:  http://localhost:{port}")
-    print(f"  Phone URL:  http://{ip}:{port}  (same Wi-Fi)")
+    if host == "0.0.0.0":
+        print(f"  Phone URL:  http://{ip}:{port}  (LAN Companion enabled)")
+    else:
+        print(f"  (Tip: set HOST=0.0.0.0 in .env to enable LAN Phone Companion on http://{ip}:{port})")
     print(f"  Inbox Dir:  {INBOX_DIR}\n")
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
+    uvicorn.run(app, host=host, port=port, log_level="warning")
