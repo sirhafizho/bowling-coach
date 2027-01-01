@@ -351,9 +351,9 @@
   <div id="livePage">
   <!-- 1. Drop / Upload Video -->
   <div class="drop" id="drop" onclick="document.getElementById('picker').click()">
-    <div class="drop-title">Drop a bowling clip here (or click to choose)</div>
-    <div class="drop-sub">AirDrop to Mac auto-loads too • Use 1080p 60fps for ~6s results</div>
-    <input type="file" id="picker" accept=".mov,.mp4,.m4v,video/*" style="display:none;" onchange="uploadFile(this.files[0])" />
+    <div class="drop-title" id="dropTitle">Drop a bowling clip here (or tap to choose from iPhone Photos)</div>
+    <div class="drop-sub" id="dropSub">Tailscale 5G & AirDrop supported • Use 1080p 60fps (HDR OFF) for ~6s results</div>
+    <input type="file" id="picker" accept="video/*,.mov,.mp4,.m4v" style="display:none;" onchange="uploadFile(this.files[0])" />
   </div>
 
   <!-- Live Progress -->
@@ -894,18 +894,38 @@
   async function uploadFile(f) {
     const picker = document.getElementById("picker");
     if (!f) return;
-    const fd = new FormData(); fd.append("file", f);
-    try {
-      const r = await fetch(`/api/upload?style=${encodeURIComponent(BOWLER_STYLE)}&hand=${encodeURIComponent(BOWLER_HAND)}`, { method: "POST", body: fd });
-      if (!r.ok) {
-        const err = await r.json().catch(() => ({ detail: "Upload failed" }));
-        onStatus({ busy: false, progress: -1, stage: "Upload error: " + (err.detail || r.status) });
-      }
-    } catch (e) {
-      onStatus({ busy: false, progress: -1, stage: "Upload error: " + e });
-    } finally {
-      if (picker) picker.value = "";
-    }
+    const sizeMB = (f.size / (1024 * 1024)).toFixed(1);
+    onStatus({ busy: true, progress: 8, stage: `Uploading ${f.name} (${sizeMB} MB) from iPhone...`, started_at: Date.now() / 1000 });
+    await new Promise((resolve) => {
+      const fd = new FormData();
+      fd.append("file", f);
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `/api/upload?style=${encodeURIComponent(BOWLER_STYLE)}&hand=${encodeURIComponent(BOWLER_HAND)}`);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          const pct = Math.min(95, Math.max(8, Math.round((ev.loaded / ev.total) * 100)));
+          const sentMB = (ev.loaded / (1024 * 1024)).toFixed(1);
+          document.getElementById("progMsg").textContent = `Uploading ${f.name}: ${sentMB} / ${sizeMB} MB (${pct}%)...`;
+          document.getElementById("progFill").style.width = pct + "%";
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          document.getElementById("progMsg").textContent = `Upload complete (${sizeMB} MB)! Analyzing on Mac...`;
+        } else {
+          let detail = "Upload failed (" + xhr.status + ")";
+          try { detail = JSON.parse(xhr.responseText).detail || detail; } catch {}
+          onStatus({ busy: false, progress: -1, stage: "Upload error: " + detail });
+        }
+        resolve();
+      };
+      xhr.onerror = () => {
+        onStatus({ busy: false, progress: -1, stage: "Network error during upload — keep screen open until upload reaches 100%!" });
+        resolve();
+      };
+      xhr.send(fd);
+    });
+    if (picker) picker.value = "";
   }
 
   const dz = document.getElementById("drop");

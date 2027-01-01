@@ -442,8 +442,11 @@ async def upload_video(
 ) -> dict:
     raw_name = Path(file.filename or "clip.mov").name
     suffix = Path(raw_name).suffix.lower()
+    ctype = (file.content_type or "").lower()
+    if suffix not in VIDEO_EXTS and not ctype.startswith("video/"):
+        raise HTTPException(status_code=400, detail=f"Please upload a video file (got {suffix or ctype}).")
     if suffix not in VIDEO_EXTS:
-        raise HTTPException(status_code=400, detail="Please upload a .mov, .mp4, or .m4v video.")
+        suffix = ".mov"
     st = normalize_style(style or STATE["profile"]["style"])
     hd = normalize_hand(hand or STATE["profile"]["hand"])
     STATE["profile"] = {"style": st, "hand": hd}
