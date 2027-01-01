@@ -338,6 +338,7 @@
         <button class="nav-tab" id="hand-left" onclick="setProfile(null, 'left')" style="padding:5px 9px; font-size:12px;">LH</button>
       </div>
       <button class="btn" id="voiceBtn" onclick="toggleVoice()" title="Hands-Free Alley Audio Cue (Web Speech TTS)" style="padding:6px 10px; font-size:12px;">🔇 Audio Cue</button>
+      <button class="btn" id="phoneBtn" onclick="showPhoneModal()" title="Connect your iPhone from the bowling alley over 5G (Tailscale) or iCloud!" style="padding:6px 10px; font-size:12px; border-color:#38BDF8; color:#7DD3FC;">📱 iPhone Alley Link</button>
       <div class="status"><span class="dot" id="dot"></span><span id="statusTxt">Ready</span></div>
     </div>
   </div>
@@ -445,6 +446,19 @@
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
+  async function showPhoneModal() {
+    try {
+      const info = await (await fetch("/api/remote-info")).json();
+      const ts = info.tailscale_url
+        ? `✅ Tailscale 5G URL (Open in iPhone Safari anywhere):\n   ${info.tailscale_url}\n\n`
+        : `⚠️ Tailscale not signed in yet:\n   Click the Tailscale icon in your Mac's top menu bar -> Log In, then install Tailscale on iPhone (same account). Your 100.x.y.z URL will appear here automatically!\n\n`;
+      const lan = `📶 Same Wi-Fi URL:\n   ${info.lan_url}\n\n`;
+      const icloud = `☁️ Zero-App Backup (iCloud Drive):\n   Save any throw to 'iCloud Drive -> Bowling-Inbox' on iPhone — Mac auto-watches: ${(info.watching || []).join(", ")}`;
+      alert(ts + lan + icloud);
+    } catch (e) {
+      alert("Could not load remote info: " + e);
+    }
+  }
   function syncVoiceUI() {
     const b = document.getElementById("voiceBtn");
     if (b) { b.textContent = VOICE_ON ? "🔊 Audio Cue: ON" : "🔇 Audio Cue"; b.className = "btn" + (VOICE_ON ? " active" : ""); }

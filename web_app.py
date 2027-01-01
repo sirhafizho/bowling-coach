@@ -210,6 +210,25 @@ def _start_watchers() -> Observer:
     obs.schedule(handler, str(INBOX_DIR), recursive=False)
     watched.append("inbox/")
 
+    for existing in INBOX_DIR.iterdir():
+        if existing.suffix.lower() in VIDEO_EXTS:
+            SEEN_FILES.add(str(existing.resolve()))
+
+    # Opt-in iCloud Drive auto-watch (save a video to iCloud Drive/Bowling-Inbox on iPhone -> Mac auto-analyzes!)
+    if os.environ.get("WATCH_ICLOUD", "0").strip() == "1":
+        icloud_root = Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+        if icloud_root.exists():
+            icloud_inbox = icloud_root / "Bowling-Inbox"
+            try:
+                icloud_inbox.mkdir(parents=True, exist_ok=True)
+                for existing in icloud_inbox.iterdir():
+                    if existing.suffix.lower() in VIDEO_EXTS:
+                        SEEN_FILES.add(str(existing.resolve()))
+                obs.schedule(handler, str(icloud_inbox), recursive=False)
+                watched.append("iCloud Drive/Bowling-Inbox")
+            except OSError:
+                pass
+
     # Opt-in ~/Downloads auto-watch (set WATCH_DOWNLOADS=1 in .env for instant macOS AirDrop!)
     if os.environ.get("WATCH_DOWNLOADS", "0").strip() == "1":
         dl = Path.home() / "Downloads"
@@ -222,10 +241,6 @@ def _start_watchers() -> Observer:
                 watched.append("~/Downloads (AirDrop)")
             except PermissionError:
                 pass
-
-    for existing in INBOX_DIR.iterdir():
-        if existing.suffix.lower() in VIDEO_EXTS:
-            SEEN_FILES.add(str(existing.resolve()))
 
     STATE["watching"] = watched
     obs.start()
@@ -679,17 +694,49 @@ def _lan_ip() -> str:
         return "127.0.0.1"
 
 
+def _tailscale_ip() -> str | None:
+    """Detect active Tailscale 100.x.y.z IPv4 address via ifconfig (non-blocking, <20ms)."""
+    try:
+        res = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=1.5)
+        for line in res.stdout.splitlines():
+            line = line.strip()
+            if line.startswith("inet 100."):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return parts[1]
+    except Exception:
+        pass
+    return None
+
+
+@app.get("/api/remote-info")
+async def remote_info() -> dict:
+    port = int(os.environ.get("PORT", "8765"))
+    host = os.environ.get("HOST", "127.0.0.1")
+    ts_ip = _tailscale_ip()
+    lan_ip = _lan_ip()
+    return {
+        "host": host,
+        "port": port,
+        "tailscale_ip": ts_ip,
+        "tailscale_url": f"http://{ts_ip}:{port}" if ts_ip else None,
+        "lan_url": f"http://{lan_ip}:{port}",
+        "watching": STATE.get("watching", []),
+    }
+
+
 if __name__ == "__main__":
     import uvicorn
 
     port = int(os.environ.get("PORT", "8765"))
     host = os.environ.get("HOST", "127.0.0.1")
     ip = _lan_ip()
+    ts_ip = _tailscale_ip()
     print(f"\n  BOWLING COACH AI — LIVE WEB UI + 3D SIMULATOR")
-    print(f"  Local URL:  http://localhost:{port}")
+    print(f"  Local URL:      http://localhost:{port}")
+    if ts_ip:
+        print(f"  Tailscale 5G:   http://{ts_ip}:{port}  (Open on iPhone from anywhere!)")
     if host == "0.0.0.0":
-        print(f"  Phone URL:  http://{ip}:{port}  (LAN Companion enabled)")
-    else:
-        print(f"  (Tip: set HOST=0.0.0.0 in .env to enable LAN Phone Companion on http://{ip}:{port})")
-    print(f"  Inbox Dir:  {INBOX_DIR}\n")
+        print(f"  Same Wi-Fi URL: http://{ip}:{port}")
+    print(f"  Watching:       {INBOX_DIR}\n")
     uvicorn.run(app, host=host, port=port, log_level="warning")
